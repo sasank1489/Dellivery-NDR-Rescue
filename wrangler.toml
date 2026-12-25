@@ -1,0 +1,34 @@
+name = "dellivery-ndr-rescue"
+main = "src/server/index.ts"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist/client"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Owner's existing Cloudflare D1 database: dellivery-ndr-rescue
+# Paste its database_id from `npx wrangler d1 list` before deploying.
+[[d1_databases]]
+binding = "DB"
+database_name = "dellivery-ndr-rescue"
+database_id = "34324e1d-4267-4570-8a8a-93d2ddac634f"
+migrations_dir = "migrations"
+
+# Cloudflare Workers AI free-tier binding
+[ai]
+binding = "AI"
+
+# Bounded cron trigger every 5 minutes: drains up to 4 pages (200 NDRs/run = 2,400/hr)
+# while staying well under the TMS 30 req/min limit and Workers free-tier CPU budget.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+TMS_MODE = "mock"
+TMS_BASE_URL = "https://d2fx6o52qv8n2b.cloudfront.net"
+EVAL_ENDPOINTS_ENABLED = "true"
+AI_ENABLED = "true"
+AI_DAILY_REQUEST_LIMIT = "500"
+AI_ESTIMATED_COST_PER_1K_NEURONS_INR = "0.0"

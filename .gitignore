@@ -1,0 +1,30 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+.wrangler/
+
+# Local secrets & environment variables
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example
+
+# Raw pilot datasets & archives (NEVER commit)
+*.zip
+pilot-data/
+.local/
+ndr_events.jsonl
+sample_conversations.jsonl
+
+# Generated evaluation / test artifacts
+eval-report.json
+playwright-report/
+test-results/
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
