@@ -318,29 +318,59 @@ export class RealTmsClient implements TmsClient {
   ): Promise<TmsWriteResult> {
     const payloadJson = JSON.stringify(payload);
 
-    // Check persistent idempotency store first to prevent duplicate writes
+    // Atomically claim the idempotency key before sending the TMS mutation
     if (this.idempotencyStore) {
-      const existing = await this.idempotencyStore.get(idempotencyKey);
-      if (existing && existing.status === 'succeeded') {
-        const parsed = existing.response_json ? JSON.parse(existing.response_json) : undefined;
-        return {
-          ok: true,
-          status: 200,
-          deduplicated: true,
-          idempotencyKey,
-          payment_link: parsed?.payment_link,
-          data: parsed,
-        };
+      if (this.idempotencyStore.claim) {
+        const claim = await this.idempotencyStore.claim({
+          key: idempotencyKey,
+          tenant_id: this.tenantId,
+          awb,
+          action,
+          request_payload_json: payloadJson,
+        });
+        if (!claim.acquired) {
+          if (claim.status === 'succeeded') {
+            const parsed = claim.response_json ? JSON.parse(claim.response_json) : undefined;
+            return {
+              ok: true,
+              status: 200,
+              deduplicated: true,
+              idempotencyKey,
+              payment_link: parsed?.payment_link,
+              data: parsed,
+            };
+          }
+          // Concurrent in_flight claim owned by another isolate — do not double-fire mutation
+          return {
+            ok: false,
+            status: 409,
+            idempotencyKey,
+            error: 'Duplicate mutation is already in flight. Please retry shortly.',
+          };
+        }
+      } else {
+        const existing = await this.idempotencyStore.get(idempotencyKey);
+        if (existing && existing.status === 'succeeded') {
+          const parsed = existing.response_json ? JSON.parse(existing.response_json) : undefined;
+          return {
+            ok: true,
+            status: 200,
+            deduplicated: true,
+            idempotencyKey,
+            payment_link: parsed?.payment_link,
+            data: parsed,
+          };
+        }
+        await this.idempotencyStore.upsert({
+          key: idempotencyKey,
+          tenant_id: this.tenantId,
+          awb,
+          action,
+          request_payload_json: payloadJson,
+          status: 'in_flight',
+          attempts: (existing?.attempts ?? 0) + 1,
+        });
       }
-      await this.idempotencyStore.upsert({
-        key: idempotencyKey,
-        tenant_id: this.tenantId,
-        awb,
-        action,
-        request_payload_json: payloadJson,
-        status: 'in_flight',
-        attempts: (existing?.attempts ?? 0) + 1,
-      });
     }
 
     try {

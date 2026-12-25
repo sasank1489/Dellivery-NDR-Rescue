@@ -8,6 +8,57 @@ import { TmsRateLimitError, type TmsClient, type TmsNdrEvent } from '../tms/type
 
 export const DEFAULT_TENANT_ID = 'tenant_default';
 
+/**
+ * Synchronizes persisted shipment metadata in D1 ONLY after a TMS action is confirmed/reconciled.
+ * Preserves historical courier_remark and audit timeline events.
+ */
+export async function syncConfirmedShipmentMetadata(
+  db: D1Database,
+  params: {
+    tenantId: string;
+    awb: string;
+    action: 'reattempt' | 'address_update' | 'prepaid' | 'rto' | 'opt_out';
+    addressCity?: string | null;
+    addressPincode?: string | null;
+    paymentMode?: string | null;
+    now?: string;
+  }
+): Promise<void> {
+  const now = params.now ?? new Date().toISOString();
+  const nextStatus =
+    params.action === 'rto'
+      ? 'rto_initiated'
+      : params.action === 'opt_out'
+        ? 'opted_out'
+        : `${params.action}_confirmed`;
+
+  const nextPaymentMode =
+    params.action === 'prepaid' ? 'PREPAID' : (params.paymentMode ?? null);
+
+  await db
+    .prepare(
+      `UPDATE shipments SET
+         status = ?1,
+         rescue_action = ?2,
+         address_city = CASE WHEN ?3 IS NOT NULL AND ?3 != '' THEN ?3 ELSE address_city END,
+         address_pincode = CASE WHEN ?4 IS NOT NULL AND ?4 != '' THEN ?4 ELSE address_pincode END,
+         payment_mode = CASE WHEN ?5 IS NOT NULL AND ?5 != '' THEN ?5 ELSE payment_mode END,
+         updated_at = ?6
+       WHERE tenant_id = ?7 AND awb = ?8`
+    )
+    .bind(
+      nextStatus,
+      params.action,
+      params.action === 'address_update' ? (params.addressCity ?? null) : null,
+      params.action === 'address_update' ? (params.addressPincode ?? null) : null,
+      nextPaymentMode,
+      now,
+      params.tenantId,
+      params.awb
+    )
+    .run();
+}
+
 export async function ensureDefaultTenant(db: D1Database): Promise<void> {
   const now = new Date().toISOString();
   await db
@@ -381,6 +432,31 @@ export async function reconcileUncertainWrites(
         )
           .bind(JSON.stringify({ reconciled: true }), now, row.key)
           .run();
+
+        if (
+          row.action === 'reattempt' ||
+          row.action === 'address_update' ||
+          row.action === 'prepaid' ||
+          row.action === 'rto' ||
+          row.action === 'opt_out'
+        ) {
+          await syncConfirmedShipmentMetadata(env.DB, {
+            tenantId,
+            awb: row.awb,
+            action: row.action,
+            addressCity:
+              row.action === 'address_update'
+                ? (shipment.address?.city ?? (payload.city as string | undefined) ?? null)
+                : null,
+            addressPincode:
+              row.action === 'address_update'
+                ? (shipment.address?.pincode ?? (payload.pincode as string | undefined) ?? null)
+                : null,
+            paymentMode: row.action === 'prepaid' ? 'PREPAID' : null,
+            now,
+          });
+        }
+
         await env.DB.prepare(
           `INSERT INTO timeline_events (id, tenant_id, awb, event_type, actor, summary, created_at)
            VALUES (?1, ?2, ?3, 'write.reconciled', 'cron', ?4, ?5)`

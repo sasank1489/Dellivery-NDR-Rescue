@@ -23,6 +23,7 @@ import {
   pollNdrBatch,
   reconcileUncertainWrites,
   runReminderAndEscalationSweep,
+  syncConfirmedShipmentMetadata,
 } from '../services/poller.ts';
 import { createDefaultTmsClient } from '../tms/factory.ts';
 
@@ -65,6 +66,16 @@ opsRoutes.post('/sync', async (c) => {
   return c.json({ poll: pollRes, reminders: sweepRes, reconcile: reconcileRes });
 });
 
+function parsePagination(pageRaw: string | undefined, pageSizeRaw: string | undefined, defaultSize = 25, maxSize = 100) {
+  const pageNum = Number(pageRaw ?? '1');
+  const sizeNum = Number(pageSizeRaw ?? String(defaultSize));
+  const page = Number.isInteger(pageNum) && pageNum >= 1 ? pageNum : 1;
+  const pageSize =
+    Number.isInteger(sizeNum) && sizeNum >= 1 ? Math.min(sizeNum, maxSize) : defaultSize;
+  const offset = (page - 1) * pageSize;
+  return { page, pageSize, offset };
+}
+
 opsRoutes.get('/shipments', async (c) => {
   const session = c.get('session');
   const q = (c.req.query('q') || '').trim();
@@ -72,6 +83,12 @@ opsRoutes.get('/shipments', async (c) => {
   const brand = (c.req.query('brand') || '').trim();
   const reason = (c.req.query('reason') || '').trim();
   const language = (c.req.query('language') || '').trim();
+  const { page, pageSize, offset } = parsePagination(
+    c.req.query('page'),
+    c.req.query('page_size'),
+    25,
+    100
+  );
 
   const clauses = ['s.tenant_id = ?1'];
   const binds: unknown[] = [session.tenantId];
@@ -103,18 +120,41 @@ opsRoutes.get('/shipments', async (c) => {
     idx++;
   }
 
-  const sql = `
+  const whereSql = clauses.join(' AND ');
+  const countSql = `
+    SELECT COUNT(*) AS total
+    FROM shipments s
+    LEFT JOIN conversations c ON c.shipment_id = s.id AND c.is_eval = 0
+    WHERE ${whereSql}
+  `;
+  const dataSql = `
     SELECT s.*, c.id AS conversation_id, c.state AS conversation_state,
            c.language AS conversation_language, c.human_takeover, c.opted_out
     FROM shipments s
     LEFT JOIN conversations c ON c.shipment_id = s.id AND c.is_eval = 0
-    WHERE ${clauses.join(' AND ')}
-    ORDER BY s.updated_at DESC
-    LIMIT 100
+    WHERE ${whereSql}
+    ORDER BY s.updated_at DESC, s.awb ASC
+    LIMIT ?${idx} OFFSET ?${idx + 1}
   `;
 
-  const result = await c.env.DB.prepare(sql).bind(...binds).all();
-  return c.json({ data: result.results });
+  const [countRow, result] = await Promise.all([
+    c.env.DB.prepare(countSql).bind(...binds).first<{ total: number }>(),
+    c.env.DB.prepare(dataSql).bind(...binds, pageSize, offset).all(),
+  ]);
+  const total = countRow?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  return c.json({
+    data: result.results,
+    pagination: {
+      page,
+      page_size: pageSize,
+      total,
+      total_pages: totalPages,
+      has_next: page < totalPages,
+      has_prev: page > 1,
+    },
+  });
 });
 
 opsRoutes.get('/shipments/:awb', async (c) => {
@@ -171,25 +211,65 @@ opsRoutes.get('/shipments/:awb', async (c) => {
 opsRoutes.get('/conversations', async (c) => {
   const session = c.get('session');
   const state = (c.req.query('state') || '').trim();
-  const sql = state
-    ? `SELECT c.id, c.awb, c.language, c.state, c.human_takeover, c.opted_out, c.assigned_operator,
-              c.updated_at, s.brand, s.reason_code, s.customer_name, s.cod_amount, s.status AS shipment_status
-       FROM conversations c
-       LEFT JOIN shipments s ON s.id = c.shipment_id
-       WHERE c.tenant_id = ?1 AND c.is_eval = 0 AND c.state = ?2
-       ORDER BY c.updated_at DESC LIMIT 100`
-    : `SELECT c.id, c.awb, c.language, c.state, c.human_takeover, c.opted_out, c.assigned_operator,
-              c.updated_at, s.brand, s.reason_code, s.customer_name, s.cod_amount, s.status AS shipment_status
-       FROM conversations c
-       LEFT JOIN shipments s ON s.id = c.shipment_id
-       WHERE c.tenant_id = ?1 AND c.is_eval = 0
-       ORDER BY c.updated_at DESC LIMIT 100`;
+  const q = (c.req.query('q') || '').trim();
+  const { page, pageSize, offset } = parsePagination(
+    c.req.query('page'),
+    c.req.query('page_size'),
+    25,
+    100
+  );
 
-  const res = state
-    ? await c.env.DB.prepare(sql).bind(session.tenantId, state).all()
-    : await c.env.DB.prepare(sql).bind(session.tenantId).all();
+  const clauses = ['c.tenant_id = ?1', 'c.is_eval = 0'];
+  const binds: unknown[] = [session.tenantId];
+  let idx = 2;
 
-  return c.json({ data: res.results });
+  if (state) {
+    clauses.push(`c.state = ?${idx}`);
+    binds.push(state);
+    idx++;
+  }
+  if (q) {
+    clauses.push(`(c.awb LIKE ?${idx} OR s.customer_name LIKE ?${idx} OR s.brand LIKE ?${idx})`);
+    binds.push(`%${q}%`);
+    idx++;
+  }
+
+  const whereSql = clauses.join(' AND ');
+  const countSql = `
+    SELECT COUNT(*) AS total
+    FROM conversations c
+    LEFT JOIN shipments s ON s.id = c.shipment_id
+    WHERE ${whereSql}
+  `;
+  const dataSql = `
+    SELECT c.id, c.awb, c.language, c.state, c.human_takeover, c.opted_out, c.assigned_operator,
+           c.updated_at, s.brand, s.reason_code, s.customer_name, s.cod_amount,
+           s.payment_mode, s.address_city, s.address_pincode, s.status AS shipment_status
+    FROM conversations c
+    LEFT JOIN shipments s ON s.id = c.shipment_id
+    WHERE ${whereSql}
+    ORDER BY c.updated_at DESC, c.id ASC
+    LIMIT ?${idx} OFFSET ?${idx + 1}
+  `;
+
+  const [countRow, res] = await Promise.all([
+    c.env.DB.prepare(countSql).bind(...binds).first<{ total: number }>(),
+    c.env.DB.prepare(dataSql).bind(...binds, pageSize, offset).all(),
+  ]);
+  const total = countRow?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  return c.json({
+    data: res.results,
+    pagination: {
+      page,
+      page_size: pageSize,
+      total,
+      total_pages: totalPages,
+      has_next: page < totalPages,
+      has_prev: page > 1,
+    },
+  });
 });
 
 opsRoutes.get('/conversations/:id', async (c) => {
@@ -369,20 +449,16 @@ opsRoutes.post('/conversations/:id/customer-message', async (c) => {
   }
 
   if (output.actionSucceeded && output.actionExecuted) {
-    await c.env.DB.prepare(
-      `UPDATE shipments SET status = ?1, rescue_action = ?2, updated_at = ?3 WHERE id = ?4`
-    )
-      .bind(
-        output.actionExecuted === 'rto'
-          ? 'rto_initiated'
-          : output.actionExecuted === 'opt_out'
-            ? 'opted_out'
-            : `${output.actionExecuted}_confirmed`,
-        output.actionExecuted,
-        now,
-        conv.shipment_id
-      )
-      .run();
+    const payload = output.actionPayload as { city?: string; pincode?: string } | undefined;
+    await syncConfirmedShipmentMetadata(c.env.DB, {
+      tenantId: session.tenantId,
+      awb: conv.awb,
+      action: output.actionExecuted,
+      addressCity: output.actionExecuted === 'address_update' ? (payload?.city ?? null) : null,
+      addressPincode: output.actionExecuted === 'address_update' ? (payload?.pincode ?? null) : null,
+      paymentMode: output.actionExecuted === 'prepaid' ? 'PREPAID' : null,
+      now,
+    });
     await c.env.DB.prepare(
       `INSERT INTO timeline_events (id, tenant_id, awb, conversation_id, event_type, actor, summary, created_at)
        VALUES (?1,?2,?3,?4,?5,'agent',?6,?7)`
@@ -567,16 +643,15 @@ opsRoutes.post('/conversations/:id/action', async (c) => {
     .bind(nextState, parsed.data.action, now, id)
     .run();
 
-  await c.env.DB.prepare(
-    `UPDATE shipments SET status = ?1, rescue_action = ?2, updated_at = ?3 WHERE id = ?4`
-  )
-    .bind(
-      parsed.data.action === 'rto' ? 'rto_initiated' : `${parsed.data.action}_confirmed`,
-      parsed.data.action,
-      now,
-      conv.shipment_id
-    )
-    .run();
+  await syncConfirmedShipmentMetadata(c.env.DB, {
+    tenantId: session.tenantId,
+    awb: conv.awb,
+    action: parsed.data.action,
+    addressCity: parsed.data.action === 'address_update' ? parsed.data.city : null,
+    addressPincode: parsed.data.action === 'address_update' ? parsed.data.pincode : null,
+    paymentMode: parsed.data.action === 'prepaid' ? 'PREPAID' : null,
+    now,
+  });
 
   await c.env.DB.prepare(
     `INSERT INTO timeline_events (id, tenant_id, awb, conversation_id, event_type, actor, summary, created_at)

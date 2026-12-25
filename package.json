@@ -15,6 +15,7 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "eval": "tsx scripts/run-eval.ts",
+    "eval:import:local": "tsx scripts/import-eval-to-d1.ts",
     "smoke:sandbox": "tsx scripts/sandbox-smoke.ts",
     "smoke:ai": "tsx scripts/ai-smoke.ts",
     "deploy": "npm run build && wrangler deploy"

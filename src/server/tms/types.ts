@@ -123,14 +123,32 @@ export interface RateLimiter {
   acquire(keyFingerprint: string, limitPerMinute: number): Promise<void>;
 }
 
+export interface IdempotencyRecord {
+  key: string;
+  status: 'in_flight' | 'succeeded' | 'uncertain' | 'failed';
+  response_json: string | null;
+  request_payload_json: string;
+  attempts: number;
+  updated_at?: string;
+}
+
+export type IdempotencyClaimResult =
+  | { acquired: true; attempts: number }
+  | { acquired: false; status: 'succeeded'; response_json: string | null }
+  | { acquired: false; status: 'in_flight' };
+
 export interface IdempotencyStore {
-  get(key: string): Promise<{
-    key: string;
-    status: 'in_flight' | 'succeeded' | 'uncertain' | 'failed';
-    response_json: string | null;
-    request_payload_json: string;
-    attempts: number;
-  } | null>;
+  get(key: string): Promise<IdempotencyRecord | null>;
+  claim?(
+    record: {
+      key: string;
+      tenant_id: string;
+      awb: string;
+      action: string;
+      request_payload_json: string;
+    },
+    staleLockMs?: number
+  ): Promise<IdempotencyClaimResult>;
   upsert(record: {
     key: string;
     tenant_id: string;

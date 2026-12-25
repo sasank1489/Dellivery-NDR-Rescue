@@ -78,44 +78,65 @@ export function extractDayInfo(
 }
 
 export function extractAddress(text: string): ExtractedAddress | undefined {
-  const hasAddressCue =
-    /\b(address|house|flat|plot|apartment|apt|landmark|pincode|pin|street|sector|colony|missing|wrong|galat)\b/i.test(
-      text
-    ) ||
-    /पता|मकान|फ़्लैट|पिनकोड|पास/.test(text) ||
-    /முகவரி|பின்கோடு|அருகில்/.test(text);
+  const trimmed = text.trim();
 
-  if (!hasAddressCue) return undefined;
+  // Reject bare numeric strings (OTPs, order IDs, phone numbers) with no address words
+  if (/^\d+$/.test(trimmed)) return undefined;
+  if (
+    /\b(otp|order\s*(?:id|no|number|#)|awb|tracking\s*(?:id|no|number)?|code|pin\s+is\s+otp|verification)\b/i.test(
+      trimmed
+    ) &&
+    !/\b(address|house|flat|plot|apartment|apt|landmark|road|marg|street|lane|sector|colony|nagar|cross)\b/i.test(
+      trimmed
+    )
+  ) {
+    return undefined;
+  }
+
+  const hasAddressCue =
+    /\b(address|house|h\.?\s*no\.?|flat|plot|apartment|apt|landmark|pincode|pin\s*code|pin|street|road|rd|marg|lane|sector|colony|nagar|cross|opposite|opp\.?|behind|beside|next\s+to|missing|wrong|galat)\b/i.test(
+      trimmed
+    ) ||
+    /पता|मकान|फ़्लैट|पिनकोड|पास|सामने|पीछे|रोड|मार्ग|गली|नगर/.test(trimmed) ||
+    /முகவரி|பின்கோடு|அருகில்|எதிரில்|பின்புறம்|சாலை|தெரு|நகர்/.test(trimmed);
+
+  // Also allow natural-language comma-separated addresses that include a 6-digit Indian pincode (starts with 1-8)
+  const hasStructuredPostalPattern =
+    trimmed.includes(',') &&
+    /[a-zA-Z\u0900-\u097F\u0B80-\u0BFF]{3,}/.test(trimmed) &&
+    /\b[1-8]\d{5}\b/.test(trimmed);
+
+  if (!hasAddressCue && !hasStructuredPostalPattern) return undefined;
 
   // Extract pincode candidate (handles valid 6-digit AND malformed 4-7 digit pincodes)
   const pinWithLabel =
-    /(?:pincode|pin\s*code|pin|पिनकोड|பின்கோடு)\s*[:#-]?\s*(\d{4,7})\b/i.exec(text);
+    /(?:pincode|pin\s*code|pin|पिनकोड|பின்கோடு)\s*[:#-]?\s*(\d{4,7})\b/i.exec(trimmed);
   let rawPin = pinWithLabel?.[1];
   if (!rawPin) {
-    const trailingDigits = /(?:,\s*|\s)(\d{4,7})[\s.]*$/.exec(text.trim());
+    const trailingDigits = /(?:,\s*|\s)(\d{4,7})[\s.]*$/.exec(trimmed);
     if (trailingDigits) rawPin = trailingDigits[1];
   }
   if (!rawPin) {
-    const anySix = /\b(\d{6})\b/.exec(text);
+    const anySix = /\b([1-8]\d{5})\b/.exec(trimmed);
     if (anySix) rawPin = anySix[1];
   }
-  const validPin = rawPin && /^\d{6}$/.test(rawPin) ? rawPin : undefined;
+  const validPin = rawPin && /^[1-9]\d{5}$/.test(rawPin) ? rawPin : undefined;
 
   // Strip leading intro phrases up to the first period or colon
-  let body = text.trim();
+  let body = trimmed;
   const introStrip =
-    /^(?:the\s+address\s+is\s+wrong\.?\s*(?:it\s+is\s*)?|house\s+no\.?\s*is\s+missing\.?\s*(?:full\s+address\s*:\s*)?|address\s+galat\s+hai\.?\s*|ghar\s+ka\s+number\s+missing\s+tha\.?\s*|पता\s+गलत\s+है[।.]?\s*|முகவரி\s+தவறு\.\s*)/i;
+    /^(?:the\s+address\s+is\s+wrong\.?\s*(?:it\s+is\s*)?|house\s+no\.?\s*is\s+missing\.?\s*(?:full\s+address\s*:\s*)?|address\s+galat\s+hai\.?\s*|ghar\s+ka\s+number\s+missing\s+tha\.?\s*|please\s+deliver\s+to\s*:?\s*|new\s+address\s*:?\s*|updated\s+address\s*:?\s*|पता\s+गलत\s+है[।.]?\s*|முகவரி\s+தவறு\.\s*)/i;
   body = body.replace(introStrip, '').trim();
 
-  // Extract landmark using multilingual delimiters
+  // Extract landmark using multilingual delimiters (preserving exact existing matches + natural-language prepositions)
   let landmark: string | undefined;
   let line1Part = body;
 
   const landmarkPatterns: RegExp[] = [
-    /,?\s*(?:near|landmark)\s*[:#-]?\s*([^,]+?)(?=,?\s*(?:pincode|pin\s*code|pin|\d{4,7})(?:[\s:.,-]|$))/i,
-    /,?\s*([^,]+?)\s+ke\s+paas(?=,?\s*(?:pincode|pin\s*code|pin|\d{4,7})(?:[\s:.,-]|$))/i,
-    /,?\s*([^,]+?)\s+के\s+पास(?=,?\s*(?:पिनकोड|pincode|pin|\d{4,7})(?:[\s:.,-]|$))/i,
-    /,?\s*([^,]+?)\s+அருகில்(?=,?\s*(?:பின்கோடு|pincode|pin|\d{4,7})(?:[\s:.,-]|$))/i,
+    /,?\s*(?:near|landmark|opposite|opp\.?|behind|beside|next\s+to)\s*[:#-]?\s*([^,]+?)(?=,?\s*(?:pincode|pin\s*code|pin|\d{4,7})(?:[\s:.,-]|$)|,)/i,
+    /,?\s*([^,]+?)\s+ke\s+(?:paas|saamne|samne|peeche|piche|bagal\s+mein)(?=,?\s*(?:pincode|pin\s*code|pin|\d{4,7})(?:[\s:.,-]|$)|,)/i,
+    /,?\s*([^,]+?)\s+के\s+(?:पास|सामने|पीछे|बगल\s+में)(?=,?\s*(?:पिनकोड|pincode|pin|\d{4,7})(?:[\s:.,-]|$)|,)/i,
+    /,?\s*([^,]+?)\s+(?:அருகில்|எதிரில்|பின்புறம்)(?=,?\s*(?:பின்கோடு|pincode|pin|\d{4,7})(?:[\s:.,-]|$)|,)/i,
   ];
 
   for (const pat of landmarkPatterns) {
@@ -127,7 +148,7 @@ export function extractAddress(text: string): ExtractedAddress | undefined {
     }
   }
 
-  // Fallback cleanup if no landmark delimiter matched
+  // Fallback cleanup if no landmark delimiter matched (never invent missing landmark!)
   if (!landmark) {
     line1Part = line1Part
       .replace(/,?\s*(?:pincode|pin\s*code|pin|पिनकोड|பின்கோடு)\s*[:#-]?\s*\d{4,7}\b.*$/i, '')

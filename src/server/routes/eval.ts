@@ -13,6 +13,7 @@ import type { Env } from '../env.ts';
 import { getBoolEnv } from '../env.ts';
 import { createTmsClientForKey } from '../tms/factory.ts';
 import { TmsHttpError, TmsRateLimitError } from '../tms/types.ts';
+import { syncConfirmedShipmentMetadata } from '../services/poller.ts';
 
 const DEFAULT_ENC_SECRET = 'dev-only-encryption-secret-32chars!!';
 
@@ -307,24 +308,16 @@ evalRoutes.post('/conversations/:id/messages', async (c) => {
   }
 
   if (output.actionSucceeded && output.actionExecuted) {
-    await c.env.DB.prepare(
-      `UPDATE shipments SET
-         status = ?1,
-         rescue_action = ?2,
-         updated_at = ?3
-       WHERE id = ?4`
-    )
-      .bind(
-        output.actionExecuted === 'rto'
-          ? 'rto_initiated'
-          : output.actionExecuted === 'opt_out'
-            ? 'opted_out'
-            : `${output.actionExecuted}_confirmed`,
-        output.actionExecuted,
-        now,
-        conv.shipment_id
-      )
-      .run();
+    const payload = output.actionPayload as { city?: string; pincode?: string } | undefined;
+    await syncConfirmedShipmentMetadata(c.env.DB, {
+      tenantId: conv.tenant_id,
+      awb: conv.awb,
+      action: output.actionExecuted,
+      addressCity: output.actionExecuted === 'address_update' ? (payload?.city ?? null) : null,
+      addressPincode: output.actionExecuted === 'address_update' ? (payload?.pincode ?? null) : null,
+      paymentMode: output.actionExecuted === 'prepaid' ? 'PREPAID' : null,
+      now,
+    });
   }
 
   if (output.reply) {

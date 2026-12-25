@@ -2,8 +2,8 @@ import React, { useState } from 'react';
 import { apiFetch, setToken } from '../lib/api.ts';
 
 export function LoginPage({ onSuccess }: { onSuccess: (email: string) => void }) {
-  const [email, setEmail] = useState('ops@dellivery.local');
-  const [password, setPassword] = useState('dellivery-demo-2026');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -40,22 +40,32 @@ export function LoginPage({ onSuccess }: { onSuccess: (email: string) => void })
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Ops Email</label>
+            <label htmlFor="ops-email" className="block text-xs font-semibold text-slate-700 mb-1">
+              Ops Email
+            </label>
             <input
+              id="ops-email"
               type="email"
+              autoComplete="username"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              placeholder="name@company.com"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+            <label htmlFor="ops-password" className="block text-xs font-semibold text-slate-700 mb-1">
+              Password
+            </label>
             <input
+              id="ops-password"
               type="password"
+              autoComplete="current-password"
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              placeholder="Enter password"
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
@@ -75,11 +85,9 @@ export function LoginPage({ onSuccess }: { onSuccess: (email: string) => void })
           </button>
         </form>
 
-        <div className="mt-6 rounded-lg bg-slate-50 border border-slate-200 p-3 text-xs text-slate-600">
-          <div className="font-semibold text-slate-800 mb-1">Demo Credentials (local dev)</div>
-          <div>Email: <code>ops@dellivery.local</code></div>
-          <div>Password: <code>dellivery-demo-2026</code></div>
-        </div>
+        <p className="mt-6 text-center text-[11px] text-slate-500">
+          Authorized operations personnel only. Configure local credentials in <code>.dev.vars</code>.
+        </p>
       </div>
     </div>
   );

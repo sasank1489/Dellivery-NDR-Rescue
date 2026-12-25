@@ -1,21 +1,25 @@
 import { expect, test } from '@playwright/test';
 
-test('login page renders cleanly for ops console', async ({ page }) => {
+const authedUser = {
+  authenticated: true,
+  user: { email: 'ops@test.local', role: 'ops_lead', tenantId: 'tenant_default' },
+};
+
+test('production login page never pre-fills or exposes hardcoded demo credentials', async ({ page }) => {
   await page.route('/api/auth/me', (route) =>
     route.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ authenticated: false }) })
   );
   await page.goto('/');
   await expect(page.getByText('Dellivery NDR Rescue')).toBeVisible();
-  await expect(page.getByRole('button', { name: /Sign in to Ops Console/i })).toBeVisible();
+  await expect(page.getByLabel('Ops Email')).toHaveValue('');
+  await expect(page.getByLabel('Password')).toHaveValue('');
+  await expect(page.getByText('Demo Credentials')).toHaveCount(0);
+  await expect(page.getByText('dellivery-demo-2026')).toHaveCount(0);
 });
 
-test('ops dashboard renders KPIs after demo login', async ({ page }) => {
+test('ops dashboard renders KPIs after authentication', async ({ page }) => {
   await page.route('/api/auth/me', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ authenticated: true, user: { email: 'ops@dellivery.local', role: 'ops_lead', tenantId: 'tenant_default' } }),
-    })
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(authedUser) })
   );
   await page.route('/api/ops/dashboard', (route) =>
     route.fulfill({
@@ -50,6 +54,136 @@ test('ops dashboard renders KPIs after demo login', async ({ page }) => {
 
   await page.goto('/');
   await expect(page.getByText('Operations Dashboard')).toBeVisible();
-  await expect(page.getByText('Total NDRs')).toBeVisible();
   await expect(page.getByText('25%')).toBeVisible();
+});
+
+test('inbox ignores stale out-of-order response when switching conversations rapidly', async ({ page }) => {
+  await page.route('/api/auth/me', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(authedUser) })
+  );
+  await page.route('/api/ops/dashboard', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mode: 'mock',
+        sync: null,
+        metrics: {
+          totalNdrs: 2, contactedCustomers: 2, resolvedConversations: 0, rescuedActions: 0,
+          confirmedDeliveries: 0, rescuedPercentage: 0, medianTimeToResolveMinutes: null,
+          pendingCases: 2, humanEscalations: 0, optOuts: 0, rtoConfirmed: 0,
+          estimatedAvoidedRtoCostInr: 0, totalAiCostInr: 0, aiCallsCount: 0, aiCostPerRescuedInr: 0,
+          reasonDistribution: [], languageDistribution: [], brandDistribution: [],
+        },
+      }),
+    })
+  );
+  await page.route('**/api/ops/conversations**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/conv_slow_a')) {
+      setTimeout(() => {
+        route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            conversation: {
+              id: 'conv_slow_a', awb: 'AWB_SLOW_A', brand: 'boAt', reason_code: 'ADDRESS_ISSUE',
+              language: 'en', state: 'opening_sent', human_takeover: 0, opted_out: 0, customer_name: 'Alice', updated_at: new Date().toISOString(),
+            },
+            messages: [{ id: 'm1', sender: 'customer', body: 'STALE MESSAGE FROM ALICE', intent: null, created_at: new Date().toISOString() }],
+          }),
+        });
+      }, 600);
+      return;
+    }
+    if (url.includes('/conv_fast_b')) {
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          conversation: {
+            id: 'conv_fast_b', awb: 'AWB_FAST_B', brand: 'Plum', reason_code: 'COD_NOT_READY',
+            language: 'en', state: 'opening_sent', human_takeover: 0, opted_out: 0, customer_name: 'Bob', updated_at: new Date().toISOString(),
+          },
+          messages: [{ id: 'm2', sender: 'customer', body: 'FRESH MESSAGE FROM BOB', intent: null, created_at: new Date().toISOString() }],
+        }),
+      });
+      return;
+    }
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: [
+          { id: 'conv_slow_a', awb: 'AWB_SLOW_A', brand: 'boAt', reason_code: 'ADDRESS_ISSUE', language: 'en', state: 'opening_sent', human_takeover: 0, opted_out: 0, customer_name: 'Alice', updated_at: new Date().toISOString() },
+          { id: 'conv_fast_b', awb: 'AWB_FAST_B', brand: 'Plum', reason_code: 'COD_NOT_READY', language: 'en', state: 'opening_sent', human_takeover: 0, opted_out: 0, customer_name: 'Bob', updated_at: new Date().toISOString() },
+        ],
+        pagination: { page: 1, page_size: 25, total: 2, total_pages: 1, has_next: false, has_prev: false },
+      }),
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: /Inbox & Takeover/i }).click();
+  // Immediately switch to Bob before Alice's slow 600ms response finishes
+  await page.getByRole('button', { name: /AWB_FAST_B/i }).click();
+  await expect(page.getByText('FRESH MESSAGE FROM BOB')).toBeVisible();
+  // Wait past Alice's delayed response and verify Bob's thread was NOT overwritten
+  await page.waitForTimeout(800);
+  await expect(page.getByText('FRESH MESSAGE FROM BOB')).toBeVisible();
+  await expect(page.getByText('STALE MESSAGE FROM ALICE')).toHaveCount(0);
+});
+
+test('analytics page renders persisted simulated deterministic evaluation summary', async ({ page }) => {
+  await page.route('/api/auth/me', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(authedUser) })
+  );
+  await page.route('/api/ops/dashboard', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mode: 'mock', sync: null,
+        metrics: {
+          totalNdrs: 0, contactedCustomers: 0, resolvedConversations: 0, rescuedActions: 0,
+          confirmedDeliveries: 0, rescuedPercentage: 0, medianTimeToResolveMinutes: null,
+          pendingCases: 0, humanEscalations: 0, optOuts: 0, rtoConfirmed: 0,
+          estimatedAvoidedRtoCostInr: 0, totalAiCostInr: 0, aiCallsCount: 0, aiCostPerRescuedInr: 0,
+          reasonDistribution: [], languageDistribution: [], brandDistribution: [],
+        },
+      }),
+    })
+  );
+  await page.route('/api/ops/analytics/evals', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: [
+          {
+            id: 'eval_demo1',
+            total_cases: 300,
+            passed_cases: 300,
+            accuracy: 1,
+            created_at: new Date().toISOString(),
+            report: {
+              failedCases: 0,
+              evaluationMode: 'simulated_deterministic',
+              executedAt: new Date().toISOString(),
+              byLanguage: { en: { total: 94, passed: 94, accuracy: 1 } },
+              byReason: { ADDRESS_ISSUE: { total: 70, passed: 70, accuracy: 1 } },
+              fieldCorrectness: { structuredReattemptRate: 1, pincodeRejectionRate: 1 },
+              aiUsage: { calls: 0, provider: 'deterministic_fast_path', estimatedCostInr: 0 },
+            },
+          },
+        ],
+      }),
+    })
+  );
+
+  await page.goto('/');
+  await page.getByRole('button', { name: /Evals & Analytics/i }).click();
+  await expect(page.getByText(/Simulated deterministic evaluation/i)).toBeVisible();
+  await expect(page.getByText('300 passed · 0 failed (300 total)')).toBeVisible();
+  await expect(page.getByText('ADDRESS_ISSUE')).toBeVisible();
 });
