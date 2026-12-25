@@ -1,45 +1,47 @@
 # Testing & Evaluation Report
 
-All commands below were actually executed in this workspace.
+This report clearly separates **verified live production checks** from **simulated/local automated tests**.
 
-## 1. Automated Verification Summary
+## 1. Verified Live Production Checks
+- **Public URL**: https://dellivery-ndr-rescue.sasank-ndrescue.workers.dev
+- **Production Version ID**: `5f2e05ee-6526-4d11-9a09-731f9fc14503`
+- **GitHub**: https://github.com/sasank1489/Dellivery-NDR-Rescue
+
+| Live Check | Verified Result |
+|---|---|
+| Incognito access & authentication | **PASS** — login flow verified in incognito browser session |
+| Mandatory evaluator endpoints | **PASS** — both `POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages` verified live |
+| Real TMS sandbox write-back | **PASS** — shipment independently confirmed as `REATTEMPT_SCHEDULED` for `2026-12-26 evening`, with **1** matching timeline event |
+| Live Cloudflare Workers AI inference (remote D1 telemetry) | **PASS** — `provider=workers_ai`, `model=@cf/google/gemma-4-26b-a4b-it`, `status=ok`, `tokens_in=124`, `tokens_out=7`, `latency_ms=644` |
+
+### Engineering Lessons Found & Fixed During Live Testing
+1. **Cloudflare `workerd` `Illegal invocation` error**: Calling `this.fetchImpl(...)` on an unbound native `fetch` threw `Illegal invocation` in `workerd`. Fixed in `src/server/tms/real-client.ts` with a bound wrapper `(input, init) => globalThis.fetch(input, init)` and a regression test.
+2. **Deprecated Workers AI model**: `@cf/meta/llama-3.1-8b-instruct` was deprecated on May 30, 2026, causing silent fallback (`0/10,000` neurons). Replaced with `@cf/google/gemma-4-26b-a4b-it`.
+3. **Gemma 4 reasoning-token truncation**: Initial live call returned `status=fallback`, `tokens_in=122`, `tokens_out=120`, `latency_ms=2745`. Fixed with `chat_template_kwargs: { enable_thinking: false }`, `max_completion_tokens: 256`, and `response_format: { type: 'json_object' }`, verified live at `status=ok`, `tokens_in=124`, `tokens_out=7`, `latency_ms=644`.
+
+## 2. Simulated / Local Automated Verification
 | Check | Command | Result |
 |---|---|---|
 | TypeScript check | `npm run typecheck` | **PASS** (0 errors) |
-| Unit & integration tests | `npm test` | **33 / 33 passed** across 5 files (incl. 7 unseen multilingual + 2 bounded multi-page polling tests) |
-| 300-conversation eval harness | `npm run eval` | **300 / 300 passed (100.0%)** — verified directly against simulated TMS shipment state (`getShipment`) |
-| Workers AI smoke test | `npm run smoke:ai` | **PASS** — PII redaction, JSON intent parsing, and quota check verified |
+| Unit & integration tests | `npm test` | **35 / 35 passed** across 5 files |
+| Supplied 300-conversation eval harness | `npm run eval` | **300 / 300 passed (100.0%)** in simulated TMS mode (`getShipment` state verified) |
+| Playwright E2E tests (previously executed) | `npm run test:e2e` | **2 / 2 passed (8.1s)** in Chromium |
 | Production frontend build | `npm run build` | **PASS** (`dist/client/assets/index-CzmJ8_OG.js`, 199.15 kB / 59.55 kB gzip) |
-| Playwright E2E tests | `npm run test:e2e` | **2 / 2 passed (8.1s)** in Chromium after `--host 127.0.0.1` fix in `playwright.config.ts` |
-| Real TMS sandbox smoke test | `npm run smoke:sandbox` | Script ready; owner already has a verified sandbox key |
 
-## 2. 300-Conversation Evaluation Harness Breakdown (`eval-report.json`)
+## 3. 300-Conversation Evaluation Breakdown (Simulated TMS Mode)
 - **Overall**: **300 / 300 (100.0%)**
-- **By Language**:
-  - English (`en`): 94 / 94 (100.0%)
-  - Hinglish (`hinglish`): 88 / 88 (100.0%)
-  - Hindi Devanagari (`hi`): 69 / 69 (100.0%)
-  - Tamil script (`ta`): 49 / 49 (100.0%)
-- **By NDR Failure Reason**:
-  - `ADDRESS_ISSUE`: 70 / 70 (100.0%)
-  - `CUSTOMER_NOT_REACHABLE`: 101 / 101 (100.0%)
-  - `CUSTOMER_REFUSED`: 45 / 45 (100.0%)
-  - `FUTURE_DELIVERY_REQUESTED`: 47 / 47 (100.0%)
-  - `COD_NOT_READY`: 37 / 37 (100.0%)
-- **Structured Field Correctness**:
-  - Re-attempt date & slot extraction: **100.0%**
-  - Invalid pincode rejection before correction: **100.0%**
-- **AI Usage in Eval Run**: 0 external LLM calls (`deterministic_fast_path`), **₹0.00** cost. In live mode, Cloudflare Workers AI (`@cf/meta/llama-3.1-8b-instruct`) is invoked only on ambiguous turns with PII redaction and daily budget enforcement.
+- **By Language**: English (`en`) 94/94, Hinglish (`hinglish`) 88/88, Hindi Devanagari (`hi`) 69/69, Tamil script (`ta`) 49/49.
+- **By NDR Reason**: `ADDRESS_ISSUE` 70/70, `CUSTOMER_NOT_REACHABLE` 101/101, `CUSTOMER_REFUSED` 45/45, `FUTURE_DELIVERY_REQUESTED` 47/47, `COD_NOT_READY` 37/37.
+- **Structured Field Correctness**: Re-attempt date & slot **100.0%**; invalid pincode rejection **100.0%**.
+- **AI Usage in Eval Run**: 0 external LLM calls (`deterministic_fast_path`), **₹0.00** cost.
 
-*Note on first eval run*: Run 1 scored **290 / 300 (96.7%)** due to a regex lookahead grouping bug when English address messages omitted the word `pincode` before the digits. Fixing the grouping in `src/server/agent/extractor.ts` raised accuracy to **300 / 300 (100.0%)**.
+> **Important**: Simulated eval results validate the supplied 300-conversation pack and do **not** claim hidden-test accuracy, confirmed physical deliveries, sustained polling SLA compliance, or real-world RTO reductions.
 
-## 3. Unit & Integration Test Coverage (`npm test`)
-- IST date validation: today..+3 days, out-of-range rejection, Sunday rejection.
-- PII redaction (`phone`, `email`, `address`, `pincode`) & prompt-injection detection.
-- All 5 NDR categories across EN / HI / Hinglish / TA.
+## 4. Unit & Integration Test Coverage (`npm test`)
+- IST date validation (today..+3 days, out-of-range, Sundays).
+- PII redaction & prompt-injection detection.
+- All 5 NDR categories across EN / HI / Hinglish / TA + 7 unseen multilingual generalization tests.
 - Incomplete address & unserviceable pincode rejection.
-- COD-to-prepaid link flow & RTO refusal confirmation.
-- `STOP` opt-out persistent suppression.
-- Abuse polite closure & no-promise (discount/refund) guardrails.
-- `RealTmsClient`: 30 req/min rate limit, 429 & 500 exponential backoff retry, `Idempotency-Key` deduplication, lost-response reconciliation via `GET /v1/shipments/{awb}`, pagination (`next_page`).
-- API security: `/api/health`, `EVAL_ENDPOINTS_ENABLED=false` gating, ops route auth guard, AES-256-GCM encryption/decryption, Workers AI outage deterministic fallback.
+- COD-to-prepaid link flow, RTO confirmation, `STOP` suppression, abuse closure, no-promise guardrails.
+- `RealTmsClient`: `workerd` `Illegal invocation` receiver regression, 30 req/min rate limit, 429/500 backoff retry, `Idempotency-Key` deduplication, lost-response reconciliation, pagination (`next_page`), bounded multi-page batch polling (`maxPages=4`).
+- Workers AI: Gemma 4 `chat_template_kwargs: { enable_thinking: false }`, `max_completion_tokens: 256`, `response_format: { type: 'json_object' }`, reasoning-only truncation rejection, malformed JSON fallback, provider error handling, and AES-256-GCM key encryption.

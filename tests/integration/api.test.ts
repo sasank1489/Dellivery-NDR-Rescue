@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { app } from '../../src/server/index.ts';
 import type { Env } from '../../src/server/env.ts';
 import { encryptSecret, decryptSecret } from '../../src/server/crypto.ts';
-import { classifyWithWorkersAi } from '../../src/server/agent/ai-client.ts';
+import { classifyWithWorkersAi, WORKERS_AI_MODEL, parseIntentJson, extractWorkersAiText } from '../../src/server/agent/ai-client.ts';
 
 function createFakeD1(): D1Database {
   const rows = {
@@ -90,6 +90,85 @@ describe('API & security integration', () => {
     const out = await classifyWithWorkersAi(env, 't1', 'c1', 'not sure what to do', 'en');
     expect(out.provider).toBe('deterministic_fallback');
     expect(out.usedAi).toBe(false);
+    expect(out.status).toBe('error');
+    expect(out.model).toBe(WORKERS_AI_MODEL);
     expect(out.intent).toBe('ambiguous');
+  });
+
+  it('uses @cf/google/gemma-4-26b-a4b-it and parses native & OpenAI-compatible/reasoning outputs', async () => {
+    expect(WORKERS_AI_MODEL).toBe('@cf/google/gemma-4-26b-a4b-it');
+    expect(parseIntentJson('<think>User wants online pay</think>\n```json\n{"intent":"prepaid"}\n```')).toBe('prepaid');
+    expect(parseIntentJson('sorry I cannot decide')).toBeNull();
+    expect(
+      extractWorkersAiText({
+        choices: [{ message: { content: '{"intent":"rto"}', reasoning_content: 'thinking...' } }],
+      }).text
+    ).toBe('{"intent":"rto"}');
+
+    const runMock = vi.fn(async () => ({
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: { content: '{"intent":"reattempt"}', reasoning_content: 'Customer wants later delivery' },
+        },
+      ],
+      usage: { prompt_tokens: 42, completion_tokens: 8 },
+    }));
+    const env = {
+      DB: createFakeD1(),
+      AI_ENABLED: 'true',
+      AI_DAILY_REQUEST_LIMIT: '500',
+      AI: { run: runMock },
+    } as unknown as Env;
+
+    const okRes = await classifyWithWorkersAi(env, 't1', 'c2', 'can we shift this somehow?', 'en');
+    expect(runMock).toHaveBeenCalledWith(
+      WORKERS_AI_MODEL,
+      expect.objectContaining({
+        stream: false,
+        max_completion_tokens: 256,
+        chat_template_kwargs: { enable_thinking: false },
+        response_format: { type: 'json_object' },
+      })
+    );
+    expect(okRes.usedAi).toBe(true);
+    expect(okRes.status).toBe('ok');
+    expect(okRes.finishReason).toBe('stop');
+    expect(okRes.intent).toBe('reattempt');
+
+    // Reasoning-only truncated output MUST NOT be treated as executable intent
+    const truncatedEnv = {
+      DB: createFakeD1(),
+      AI_ENABLED: 'true',
+      AI_DAILY_REQUEST_LIMIT: '500',
+      AI: {
+        run: vi.fn(async () => ({
+          choices: [
+            {
+              finish_reason: 'length',
+              message: { content: '', reasoning_content: '{"intent":"rto"}' },
+            },
+          ],
+          usage: { prompt_tokens: 122, completion_tokens: 256 },
+        })),
+      },
+    } as unknown as Env;
+    const truncRes = await classifyWithWorkersAi(truncatedEnv, 't1', 'c4', 'maybe later?', 'en');
+    expect(truncRes.usedAi).toBe(false);
+    expect(truncRes.status).toBe('fallback');
+    expect(truncRes.finishReason).toBe('length');
+    expect(truncRes.reason).toBe('truncated_empty_output');
+    expect(truncRes.intent).toBe('ambiguous');
+
+    const malformedEnv = {
+      DB: createFakeD1(),
+      AI_ENABLED: 'true',
+      AI_DAILY_REQUEST_LIMIT: '500',
+      AI: { run: vi.fn(async () => ({ response: 'not json at all' })) },
+    } as unknown as Env;
+    const badRes = await classifyWithWorkersAi(malformedEnv, 't1', 'c3', 'hmm maybe later', 'en');
+    expect(badRes.usedAi).toBe(false);
+    expect(badRes.status).toBe('fallback');
+    expect(badRes.reason).toBe('malformed_model_output');
   });
 });
