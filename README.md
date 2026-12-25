@@ -3,15 +3,19 @@
 A complete, live-deployed, **₹0 free-tier** NDR rescue platform built on **Cloudflare Workers, Hono, D1, Workers AI (`@cf/google/gemma-4-26b-a4b-it`), Cron Triggers, React, Vite, TypeScript, and Tailwind CSS**.
 
 - **Live Deployment**: https://dellivery-ndr-rescue.sasank-ndrescue.workers.dev
-- **GitHub Repository**: https://github.com/sasank1489/Dellivery-NDR-Rescue
-- **Production Version ID**: `5f2e05ee-6526-4d11-9a09-731f9fc14503`
+- **GitHub Repository**: https://github.com/sasank1489/Dellivery-NDR-Rescue (commit `5437c0f`)
+- **Production Version ID**: `61e05f91-b6be-423b-aecb-d1b9f493759b`
 
 ## Verified Production Status
-- Incognito access and ops console authentication verified.
+- Incognito access and ops console authentication verified (no hardcoded credentials in production bundle or login page).
 - Both mandatory evaluator endpoints verified live on the public deployment.
-- Real TMS sandbox shipment rescheduling independently confirmed as `REATTEMPT_SCHEDULED` for `2026-12-26 evening` with **one** matching timeline event (no duplicate reschedule).
+- All 5 core TMS actions verified via live sandbox workflows, including:
+  - Reschedule independently confirmed as `REATTEMPT_SCHEDULED` for `2026-12-26 evening` with **one** matching timeline event.
+  - Natural-language address update updating `address_city`/`address_pincode` after TMS confirmation.
+  - Prepaid conversion updating `payment_mode` to `PREPAID`.
+- Live conversation switching (no stale flash), pagination, and persisted evaluation dashboard verified.
 - Live Cloudflare Workers AI inference verified through remote D1 telemetry: `provider = workers_ai`, `model = @cf/google/gemma-4-26b-a4b-it`, `status = ok`, `tokens_in = 124`, `tokens_out = 7`, `latency_ms = 644`.
-- Automated checks: TypeScript **0 errors**, Vitest **35/35**, supplied conversation eval **300/300** (simulated TMS mode), Playwright E2E **2/2**, production Vite build **passed**.
+- Automated checks: TypeScript **0 errors**, Vitest **49/49** (baseline 45 + 4 new controlled concurrency/auth tests), supplied conversation eval **300/300** (simulated TMS mode), Playwright E2E **4/4**, production Vite build **passed**.
 
 > **Scope note**: These results verify the live sandbox deployment and simulated evaluation harness. They do **not** claim hidden-test accuracy, confirmed physical deliveries, sustained polling SLA compliance, or real-world RTO reductions (which remain 4-week pilot rollout targets).
 

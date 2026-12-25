@@ -86,7 +86,7 @@ export function LoginPage({ onSuccess }: { onSuccess: (email: string) => void })
         </form>
 
         <p className="mt-6 text-center text-[11px] text-slate-500">
-          Authorized operations personnel only. Configure local credentials in <code>.dev.vars</code>.
+          Authorized operations personnel only.
         </p>
       </div>
     </div>

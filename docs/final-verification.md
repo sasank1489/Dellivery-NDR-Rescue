@@ -1,14 +1,17 @@
 # Final Audit & Verification Matrix
 
 - **Public Deployment**: https://dellivery-ndr-rescue.sasank-ndrescue.workers.dev
-- **GitHub Repository**: https://github.com/sasank1489/Dellivery-NDR-Rescue
-- **Production Version ID**: `5f2e05ee-6526-4d11-9a09-731f9fc14503`
+- **GitHub Repository**: https://github.com/sasank1489/Dellivery-NDR-Rescue (commit `5437c0f`)
+- **Production Version ID**: `61e05f91-b6be-423b-aecb-d1b9f493759b`
 
 ## Verified Live Production Results
 | Check | Result |
 |---|---|
-| Incognito access & ops auth | **Verified** |
+| Incognito access & hardened auth | **Verified** (empty login form, no demo credentials or `.dev.vars` hint in prod UI; production cookie attributes `HttpOnly; SameSite=Lax; Secure` manually verified) |
+| Automated test suites | **49 / 49** Vitest unit & integration, **300 / 300** simulated eval, **4 / 4** Playwright E2E |
 | Mandatory evaluator endpoints (public deployment) | **Verified** (`POST /api/eval/conversations`, `POST /api/eval/conversations/{id}/messages`) |
+| All 5 core TMS sandbox actions | **Verified** (reattempt, address update, prepaid conversion, RTO, opt-out) |
+| Live address update, prepaid conversion, conversation switching, pagination, eval dashboard | **Verified** |
 | Real TMS sandbox reschedule | **Verified** — independently confirmed as `REATTEMPT_SCHEDULED` for `2026-12-26 evening` with **1** matching timeline event |
 | Live Workers AI inference (remote D1 telemetry) | **Verified** — `provider=workers_ai`, `model=@cf/google/gemma-4-26b-a4b-it`, `status=ok`, `tokens_in=124`, `tokens_out=7`, `latency_ms=644` |
 

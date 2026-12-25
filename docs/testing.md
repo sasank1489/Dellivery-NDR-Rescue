@@ -4,8 +4,8 @@ This report clearly separates **verified live production checks** from **simulat
 
 ## 1. Verified Live Production Checks
 - **Public URL**: https://dellivery-ndr-rescue.sasank-ndrescue.workers.dev
-- **Production Version ID**: `5f2e05ee-6526-4d11-9a09-731f9fc14503`
-- **GitHub**: https://github.com/sasank1489/Dellivery-NDR-Rescue
+- **Production Version ID**: `61e05f91-b6be-423b-aecb-d1b9f493759b`
+- **GitHub**: https://github.com/sasank1489/Dellivery-NDR-Rescue (commit `5437c0f`)
 
 | Live Check | Verified Result |
 |---|---|
@@ -23,9 +23,10 @@ This report clearly separates **verified live production checks** from **simulat
 | Check | Command | Result |
 |---|---|---|
 | TypeScript check | `npm run typecheck` | **PASS** (0 errors) |
-| Unit & integration tests | `npm test` | **35 / 35 passed** across 5 files |
+| Unit & integration tests | `npm test` | **49 / 49 passed** across 7 files |
 | Supplied 300-conversation eval harness | `npm run eval` | **300 / 300 passed (100.0%)** in simulated TMS mode (`getShipment` state verified) |
-| Playwright E2E tests (previously executed) | `npm run test:e2e` | **2 / 2 passed (8.1s)** in Chromium |
+| Playwright E2E tests | `npm run test:e2e` | **4 / 4 passed** in Chromium |
+| Production auth cookie attributes | Manual check | **Verified** — `HttpOnly; SameSite=Lax; Secure` on HTTPS |
 | Production frontend build | `npm run build` | **PASS** (`dist/client/assets/index-CzmJ8_OG.js`, 199.15 kB / 59.55 kB gzip) |
 
 ## 3. 300-Conversation Evaluation Breakdown (Simulated TMS Mode)
