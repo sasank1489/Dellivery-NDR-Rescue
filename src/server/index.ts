@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
+import { buildQuotaExceededBody, isD1QuotaError } from './db-errors.ts';
 import type { Env } from './env.ts';
 import { authRoutes } from './routes/auth.ts';
 import { evalRoutes } from './routes/eval.ts';
@@ -12,6 +13,16 @@ import {
 } from './services/poller.ts';
 
 const app = new Hono<{ Bindings: Env }>();
+
+app.onError((err, c) => {
+  if (isD1QuotaError(err)) {
+    const q = buildQuotaExceededBody();
+    c.header('Retry-After', String(q.retryAfterSeconds));
+    return c.json(q.body, q.status);
+  }
+  console.error('Unhandled API error:', err instanceof Error ? err.message : err);
+  return c.json({ error: 'Internal server error' }, 500);
+});
 
 app.use('/api/*', cors());
 
@@ -54,6 +65,10 @@ export default {
           await runReminderAndEscalationSweep(env, DEFAULT_TENANT_ID);
           await reconcileUncertainWrites(env, DEFAULT_TENANT_ID);
         } catch (err) {
+          if (isD1QuotaError(err)) {
+            console.warn('Scheduled job skipped gracefully: D1 daily quota exceeded.');
+            return;
+          }
           console.error('Scheduled job error:', err instanceof Error ? err.message : err);
         }
       })()

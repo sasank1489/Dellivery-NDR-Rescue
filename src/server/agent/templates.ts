@@ -150,7 +150,11 @@ export function buildStaticMessage(
     | 'ambiguous'
     | 'cancelled_action'
     | 'action_not_allowed'
-    | 'tms_failure',
+    | 'tms_failure'
+    | 'ask_slot'
+    | 'clarify_am_pm'
+    | 'clarify_pm_slot'
+    | 'gibberish_address',
   lang: Language,
   extra?: string
 ): string {
@@ -239,6 +243,202 @@ export function buildStaticMessage(
       hi: 'अभी डिलीवरी सिस्टम से अपडेट की पुष्टि नहीं हो पाई। हमारी ऑपरेशंस टीम को सूचित कर दिया गया है।',
       ta: 'டெலிவரி அமைப்பில் இந்த மாற்றத்தை இப்போது உறுதிப்படுத்த முடியவில்லை. எங்கள் குழுவிற்கு தகவல் அனுப்பப்பட்டுள்ளது.',
     },
+    ask_slot: {
+      en: `Got it${extra ? ` (${extra})` : ''}. Which delivery slot works best for you — morning, afternoon, or evening?`,
+      hinglish: `Theek hai${extra ? ` (${extra})` : ''}. Kaunsa slot sahi rahega — subah, dopahar, ya shaam?`,
+      hi: `ठीक है${extra ? ` (${extra})` : ''}। कौन-सा स्लॉट ठीक रहेगा — सुबह, दोपहर या शाम?`,
+      ta: `சரி${extra ? ` (${extra})` : ''}. எந்த நேரம் வசதியாக இருக்கும் — காலை, மதியம் அல்லது மாலை?`,
+    },
+    clarify_am_pm: {
+      en: `Just to be sure, did you mean ${extra ?? 'that time'} in the morning (AM) or evening (PM)?`,
+      hinglish: `Confirm karne ke liye — kya aapka matlab subah (AM) ${extra ?? ''} hai ya shaam (PM)?`,
+      hi: `पुष्टि के लिए — क्या आपका मतलब सुबह (AM) ${extra ?? ''} है या शाम (PM)?`,
+      ta: `உறுதிப்படுத்த — நீங்கள் காலையா (AM) அல்லது மாலையா (PM) ${extra ?? ''} என குறிப்பிடுகிறீர்களா?`,
+    },
+    clarify_pm_slot: {
+      en: 'Got it, PM works. Would you prefer the afternoon or evening slot?',
+      hinglish: 'Theek hai, PM samajh gaya. Kya aap dopahar ya shaam ka slot pasand karenge?',
+      hi: 'ठीक है, PM समझ गया। क्या आप दोपहर या शाम का स्लॉट पसंद करेंगे?',
+      ta: 'சரி, பிற்பகல் (PM) புரிந்தது. மதியம் அல்லது மாலை நேரத்தில் எதை விரும்புகிறீர்கள்?',
+    },
+    gibberish_address: {
+      en: 'That does not look like a valid delivery address. Please share a real street/campus/village location, a nearby landmark, and a 6-digit serviceable pincode.',
+      hinglish: 'Ye sahi address nahi lag raha hai. Kripya sahi jagah (house/campus/village), paas ka landmark aur 6-digit pincode bhejein.',
+      hi: 'यह मान्य पता नहीं लग रहा है। कृपया सही स्थान, पास का लैंडमार्क और 6 अंकों का पिनकोड भेजें।',
+      ta: 'இது சரியான முகவரியாகத் தெரியவில்லை. தயவுசெய்து சரியான இடம், அருகிலுள்ள அடையாளம் மற்றும் 6 இலக்க பின்கோடை அனுப்பவும்.',
+    },
   };
   return m[kind][lang];
+}
+
+export function buildMissingAddressPrompt(
+  lang: Language,
+  opts: { line1?: string; landmark?: string; pincode?: string; isNonResidential?: boolean; extraNote?: string }
+): string {
+  const missingEn: string[] = [];
+  const missingHinglish: string[] = [];
+  const missingHi: string[] = [];
+  const missingTa: string[] = [];
+
+  if (!opts.line1) {
+    missingEn.push(opts.isNonResidential ? 'building/campus/village name' : 'delivery address');
+    missingHinglish.push('location/building/village ka naam');
+    missingHi.push('सही स्थान/भवन का नाम');
+    missingTa.push('இடம்/கட்டிடம்/கிராமத்தின் பெயர்');
+  }
+  if (!opts.landmark) {
+    missingEn.push(opts.isNonResidential ? 'a nearby landmark (e.g., main gate, block, or hostel)' : 'a nearby landmark');
+    missingHinglish.push('paas ka landmark (jaise gate, block, ya mandir)');
+    missingHi.push('पास का लैंडमार्क (जैसे गेट, ब्लॉक या मंदिर)');
+    missingTa.push('அருகிலுள்ள அடையாளம் (உதா: முக்கிய நுழைவாயில்/பிளாக்)');
+  }
+  if (!opts.pincode) {
+    missingEn.push('a valid 6-digit pincode');
+    missingHinglish.push('sahi 6-digit pincode');
+    missingHi.push('सही 6 अंकों का पिनकोड');
+    missingTa.push('சரியான 6 இலக்க பின்கோடு');
+  }
+
+  const have: string[] = [];
+  if (opts.line1) have.push(opts.line1);
+  if (opts.pincode) have.push(`pincode ${opts.pincode}`);
+  const prefix = opts.extraNote ? `${opts.extraNote} ` : '';
+
+  if (lang === 'hinglish') {
+    const got = have.length ? `Maine note kar liya: ${have.join(', ')}. ` : '';
+    return `${prefix}${got}Kripya sirf ye bhejein: ${missingHinglish.join(' aur ')}.`;
+  }
+  if (lang === 'hi') {
+    const got = have.length ? `मैंने नोट कर लिया है: ${have.join(', ')}। ` : '';
+    return `${prefix}${got}कृपया केवल यह साझा करें: ${missingHi.join(' और ')}।`;
+  }
+  if (lang === 'ta') {
+    const got = have.length ? `குறித்துக் கொண்டேன்: ${have.join(', ')}. ` : '';
+    return `${prefix}${got}தயவுசெய்து இதை மட்டும் அனுப்பவும்: ${missingTa.join(' மற்றும் ')}.`;
+  }
+  const got = have.length ? `I have noted: ${have.join(', ')}. ` : '';
+  return `${prefix}${got}Could you please share ${missingEn.join(' and ')} so our courier can locate you?`;
+}
+
+export function buildMultiActionConfirmation(actions: PendingAction[], lang: Language): string {
+  const lines = actions.map((a, i) => {
+    const num = i + 1;
+    if (a.action === 'address_update') {
+      return `${num}) Address update: ${a.line1}, Landmark: ${a.landmark}, Pincode: ${a.pincode}`;
+    }
+    if (a.action === 'reattempt') {
+      return `${num}) Re-attempt: ${a.date} (${slotLabel(a.slot, lang)})`;
+    }
+    if (a.action === 'prepaid') {
+      return `${num}) Switch payment mode from COD to prepaid (send payment link)`;
+    }
+    return `${num}) Return to origin (RTO)`;
+  });
+
+  if (lang === 'hinglish') {
+    return `Kripya dono updates confirm karein:\n${lines.join('\n')}\nConfirm karne ke liye "Haan sahi hai" likhein.`;
+  }
+  if (lang === 'hi') {
+    return `कृपया सभी बदलावों की पुष्टि करें:\n${lines.join('\n')}\nपुष्टि के लिए "हाँ, सही है" लिखें।`;
+  }
+  if (lang === 'ta') {
+    return `தயவுசெய்து பின்வரும் மாற்றங்களை உறுதிப்படுத்தவும்:\n${lines.join('\n')}\nஉறுதிப்படுத்த "ஆம், சரி" என பதிலளிக்கவும்.`;
+  }
+  return `Please confirm all updates below:\n${lines.join('\n')}\nReply "Yes, correct" to proceed.`;
+}
+
+export function buildConflictClarification(lang: Language): string {
+  const map: Record<Language, string> = {
+    en: 'I noticed both a delivery request and a cancellation/return request. Would you like to keep the order (and reschedule/update address) or cancel and return it (RTO)?',
+    hinglish: 'Mujhe delivery aur cancel/return dono request mili hain. Kya aap order lena chahte hain (reschedule/address update) ya cancel karke return (RTO) karwana chahte hain?',
+    hi: 'मुझे डिलीवरी और रद्दीकरण (RTO) दोनों के अनुरोध मिले हैं। क्या आप ऑर्डर लेना चाहते हैं या इसे वापस (RTO) करना चाहते हैं?',
+    ta: 'டெலிவரி மற்றும் ரத்து (RTO) ஆகிய இரண்டு கோரிக்கைகளும் வந்துள்ளன. ஆர்டரைப் பெற விரும்புகிறீர்களா அல்லது திருப்பி அனுப்ப (RTO) விரும்புகிறீர்களா?',
+  };
+  return map[lang];
+}
+
+export function buildPostalNonexistentMessage(pin: string, lang: Language): string {
+  const map: Record<Language, string> = {
+    en: `The pincode ${pin} does not appear in the official India Post directory. Please double-check and share a valid 6-digit Indian pincode.`,
+    hinglish: `Pincode ${pin} official India Post directory mein nahi mila. Kripya sahi 6-digit Indian pincode dobara bhejein.`,
+    hi: `पिनकोड ${pin} आधिकारिक भारतीय डाक निर्देशिका में नहीं मिला। कृपया सही 6 अंकों का भारतीय पिनकोड साझा करें।`,
+    ta: `பின்கோடு ${pin} அதிகாரப்பூர்வ இந்திய அஞ்சல் பட்டியலில் இல்லை. தயவுசெய்து சரியான 6 இலக்க பின்கோடை அனுப்பவும்.`,
+  };
+  return map[lang];
+}
+
+export function buildPostalUnserviceableMessage(
+  pin: string,
+  location: string,
+  lang: Language
+): string {
+  const loc = location ? ` (${location})` : '';
+  const map: Record<Language, string> = {
+    en: `Pincode ${pin}${loc} is a valid India Post pincode, but it is currently not serviceable for courier delivery. We can keep your current address, escalate this to our operations team, or use a different serviceable PIN only if you have a genuine alternative delivery address.`,
+    hinglish: `Pincode ${pin}${loc} India Post mein valid hai, par abhi courier delivery ke liye serviceable nahi hai. Hum aapka current address rakh sakte hain, ops team ko escalate kar sakte hain, ya sirf tab doosra serviceable PIN use karenge jab aapke paas koi real alternative delivery address ho.`,
+    hi: `पिनकोड ${pin}${loc} भारतीय डाक में मान्य है, लेकिन अभी कूरियर डिलीवरी के लिए सेवा योग्य नहीं है। हम आपका मौजूदा पता रख सकते हैं, इसे ऑपरेशंस टीम को भेज सकते हैं, या केवल तभी नया सेवा योग्य पिनकोड लेंगे जब आपके पास कोई वास्तविक वैकल्पिक डिलीवरी पता हो।`,
+    ta: `பின்கோடு ${pin}${loc} இந்திய அஞ்சலில் செல்லுபடியாகும், ஆனால் தற்போது கௌரியர் டெலிவரிக்கு சேவை இல்லை. உங்கள் தற்போதைய முகவரியை வைத்திருக்கலாம், எங்கள் குழுவுக்கு அனுப்பலாம், அல்லது வேறு மாற்று டெலிவரி முகவரி இருந்தால் மட்டுமே வேறு சேவைக்குட்பட்ட பின்கோடை வழங்கவும்.`,
+  };
+  return map[lang];
+}
+
+export function buildTmsCheckUnavailableMessage(
+  pin: string,
+  location: string,
+  lang: Language
+): string {
+  const loc = location ? ` (${location})` : '';
+  const map: Record<Language, string> = {
+    en: `Pincode ${pin}${loc} is valid in the India Post directory, but our courier serviceability check is temporarily unavailable right now. I have not marked it invalid—please try again shortly or our operations team can verify it for you.`,
+    hinglish: `Pincode ${pin}${loc} India Post mein valid hai, par abhi courier serviceability check temporarily unavailable hai. Maine ise invalid nahi maana—kripya thodi der baad try karein ya hamari ops team ise verify kar degi.`,
+    hi: `पिनकोड ${pin}${loc} भारतीय डाक में मान्य है, लेकिन कूरियर सेवा उपलब्धता की जाँच अभी अस्थायी रूप से अनुपलब्ध है। मैंने इसे अमान्य नहीं माना है—कृपया थोड़ी देर बाद प्रयास करें या हमारी ऑपरेशंस टीम इसे सत्यापित करेगी।`,
+    ta: `பின்கோடு ${pin}${loc} இந்திய அஞ்சலில் செல்லுபடியாகும், ஆனால் சேவை சரிபார்ப்பு தற்போது தற்காலிகமாக கிடைக்கவில்லை. இதைத் தவறானது எனக் கருதவில்லை—சிறிது நேரம் கழித்து மீண்டும் முயற்சிக்கவும்.`,
+  };
+  return map[lang];
+}
+
+export function buildLocationMismatchMessage(
+  pin: string,
+  actualLoc: string,
+  mentionedLoc: string,
+  suggestedPins: string[],
+  lang: Language
+): string {
+  const sug = suggestedPins.length > 0 ? suggestedPins.join(', ') : '';
+  const map: Record<Language, string> = {
+    en: `Pincode ${pin} maps to ${actualLoc}, which does not match "${mentionedLoc}".${sug ? ` Verified pincodes for ${mentionedLoc} include: ${sug}.` : ''} Which pincode is correct for your delivery?`,
+    hinglish: `Pincode ${pin} ${actualLoc} ka hai, jo "${mentionedLoc}" se match nahi karta.${sug ? ` ${mentionedLoc} ke verified pincodes: ${sug}.` : ''} Kripya sahi pincode batayein.`,
+    hi: `पिनकोड ${pin} ${actualLoc} का है, जो "${mentionedLoc}" से मेल नहीं खाता।${sug ? ` ${mentionedLoc} के सत्यापित पिनकोड: ${sug}।` : ''} कृपया सही पिनकोड बताएं।`,
+    ta: `பின்கோடு ${pin} ${actualLoc} பகுதிக்கு உரியது, இது "${mentionedLoc}" உடன் பொருந்தவில்லை.${sug ? ` ${mentionedLoc} பின்கோடுகள்: ${sug}.` : ''} சரியான பின்கோடை தெரிவிக்கவும்.`,
+  };
+  return map[lang];
+}
+
+export function buildSuggestedPinsMessage(
+  locationName: string,
+  districtState: string,
+  pins: string[],
+  totalCount: number,
+  lang: Language
+): string {
+  const list = pins.slice(0, 6).join(', ');
+  const more = totalCount > 6 ? ` (+${totalCount - 6} more)` : '';
+  const where = districtState ? ` (${districtState})` : '';
+  const map: Record<Language, string> = {
+    en: `I found verified India Post pincodes for ${locationName}${where}: ${list}${more}. Could you confirm which 6-digit pincode is yours, along with a nearby landmark?`,
+    hinglish: `Mujhe ${locationName}${where} ke liye ye verified India Post pincodes mile: ${list}${more}. Kripya confirm karein aapka sahi 6-digit pincode kaunsa hai aur paas ka landmark kya hai?`,
+    hi: `मुझे ${locationName}${where} के लिए ये सत्यापित भारतीय डाक पिनकोड मिले: ${list}${more}। कृपया अपना सही 6 अंकों का पिनकोड और पास का लैंडमार्क बताएं।`,
+    ta: `${locationName}${where} பகுதிக்கான சரிபார்க்கப்பட்ட பின்கோடுகள்: ${list}${more}. உங்கள் சரியான 6 இலக்க பின்கோடு மற்றும் அருகிலுள்ள அடையாளத்தை தெரிவிக்கவும்.`,
+  };
+  return map[lang];
+}
+
+export function buildAskCorrectedPinMessage(lang: Language): string {
+  const map: Record<Language, string> = {
+    en: 'Got it—please share the corrected 6-digit pincode so I can verify it and update your delivery details.',
+    hinglish: 'Theek hai—kripya sahi 6-digit pincode bhejein taaki main verify karke update kar sakoon.',
+    hi: 'ठीक है—कृपया सही 6 अंकों का पिनकोड साझा करें ताकि मैं उसे सत्यापित करके अपडेट कर सकूँ।',
+    ta: 'சரி—தயவுசெய்து சரியான 6 இலக்க பின்கோடை அனுப்பவும், சரிபார்த்து புதுப்பிக்கிறேன்.',
+  };
+  return map[lang];
 }

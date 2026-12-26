@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Bot, ChevronLeft, ChevronRight, Hand, Search, Send, UserCheck } from 'lucide-react';
 import { StatusBadge } from '../components/StatusBadge.tsx';
 import { apiFetch } from '../lib/api.ts';
+import { useChatAutoScroll } from '../lib/useChatAutoScroll.ts';
 import { getValidReattemptDates } from '../../shared/dates.ts';
 
 interface ConvSummary {
@@ -50,10 +51,17 @@ export function InboxPage({ refreshTick }: { refreshTick: number }) {
 
   const [replyText, setReplyText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [scrollTick, setScrollTick] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const detailMatchesSelection = Boolean(detail && selectedId && detail.conversation.id === selectedId);
   const controlsDisabled = busy || detailLoading || !detailMatchesSelection;
+  const { containerRef, handleScroll } = useChatAutoScroll({
+    conversationId: detailMatchesSelection ? detail!.conversation.id : '',
+    messageCount: detailMatchesSelection ? detail!.messages.length : 0,
+    ready: detailMatchesSelection && !detailLoading,
+    forceScrollTick: scrollTick,
+  });
 
   async function loadList(targetPage = page, query = appliedSearch) {
     setListLoading(true);
@@ -137,6 +145,7 @@ export function InboxPage({ refreshTick }: { refreshTick: number }) {
         body: JSON.stringify({ text: replyText }),
       });
       setReplyText('');
+      setScrollTick((t) => t + 1);
       await loadDetail(activeId);
       setToast('Operator reply sent.');
     } catch (err) {
@@ -351,7 +360,12 @@ export function InboxPage({ refreshTick }: { refreshTick: number }) {
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40 max-h-[420px]" data-testid="inbox-messages">
+              <div
+                ref={containerRef}
+                onScroll={handleScroll}
+                className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/40 max-h-[420px]"
+                data-testid="inbox-messages"
+              >
                 {detail.messages.map((m) => (
                   <div
                     key={m.id}

@@ -1,3 +1,4 @@
+import { doesShipmentMatchAction } from './reconcile.ts';
 import type {
   IdempotencyStore,
   RateLimiter,
@@ -173,7 +174,8 @@ export class RealTmsClient implements TmsClient {
 
         if (res.status >= 500 && res.status < 600) {
           lastError = new TmsHttpError(res.status, `TMS server error ${res.status}`);
-          if (attempt < this.maxRetries) {
+          // Only retry 5xx on writes when an Idempotency-Key header is attached
+          if (attempt < this.maxRetries && (!opts.isWrite || Boolean(opts.idempotencyKey))) {
             await sleepFn(computeBackoffMs(attempt, this.baseDelayMs));
             continue;
           }
@@ -273,37 +275,7 @@ export class RealTmsClient implements TmsClient {
     try {
       const shipment = await this.getShipment(awb);
       if (!shipment) return false;
-      const status = String(shipment.status || '').toLowerCase();
-      const timelineJson = JSON.stringify(shipment.timeline ?? []).toLowerCase();
-
-      if (action === 'reattempt') {
-        const targetDate = String(payload.date || '').toLowerCase();
-        const targetSlot = String(payload.slot || '').toLowerCase();
-        return (
-          (shipment.reattempt_date === payload.date && shipment.reattempt_slot === payload.slot) ||
-          (timelineJson.includes('reattempt') && timelineJson.includes(targetDate) && timelineJson.includes(targetSlot))
-        );
-      }
-      if (action === 'address_update') {
-        const pin = String(payload.pincode || '');
-        return (
-          shipment.address?.pincode === pin ||
-          (timelineJson.includes('address') && timelineJson.includes(pin))
-        );
-      }
-      if (action === 'prepaid') {
-        return (
-          String(shipment.payment_mode || '').toLowerCase() === 'prepaid' ||
-          timelineJson.includes('prepaid')
-        );
-      }
-      if (action === 'rto') {
-        return status.includes('rto') || timelineJson.includes('rto');
-      }
-      if (action === 'opt_out') {
-        return Boolean(shipment.opted_out) || timelineJson.includes('opt');
-      }
-      return false;
+      return doesShipmentMatchAction(shipment, action, payload);
     } catch {
       return false;
     }

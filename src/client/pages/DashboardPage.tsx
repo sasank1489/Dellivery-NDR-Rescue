@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -13,6 +13,9 @@ import { apiFetch } from '../lib/api.ts';
 
 interface DashboardData {
   mode: string;
+  updatedAt?: string;
+  cached?: boolean;
+  stale?: boolean;
   sync: {
     next_page: number;
     last_polled_at: string | null;
@@ -40,28 +43,59 @@ interface DashboardData {
   };
 }
 
+// 60s refresh protects Cloudflare D1 free-tier quota (vs 15s previously = 4x fewer requests)
+const AUTO_REFRESH_INTERVAL_MS = 60_000;
+
 export function DashboardPage({ refreshTick }: { refreshTick: number }) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [quotaPaused, setQuotaPaused] = useState(false);
+  const inFlightRef = useRef(false);
 
-  async function load() {
+  async function load(manual = false) {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     try {
       const res = await apiFetch<DashboardData>('/api/ops/dashboard');
       setData(res);
       setError(null);
+      setQuotaPaused(Boolean(res.stale));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load dashboard');
+      const msg = err instanceof Error ? err.message : 'Failed to load dashboard';
+      setError(msg);
+      if (/quota|503|daily reset|free-tier/i.test(msg)) {
+        setQuotaPaused(true);
+      }
+      if (manual) setLoading(false);
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   }
 
   useEffect(() => {
     void load();
-    const timer = setInterval(() => void load(), 15_000);
-    return () => clearInterval(timer);
   }, [refreshTick]);
+
+  useEffect(() => {
+    if (quotaPaused) return;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void load();
+    }, AUTO_REFRESH_INTERVAL_MS);
+
+    const onVisibility = () => {
+      if (!document.hidden && !quotaPaused) {
+        void load();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [quotaPaused]);
 
   if (loading) {
     return (
@@ -76,20 +110,27 @@ export function DashboardPage({ refreshTick }: { refreshTick: number }) {
     );
   }
 
-  if (error || !data) {
+  if (error && !data) {
     return (
-      <div className="rounded-xl border border-rose-200 bg-rose-50 p-6 text-rose-800">
-        <div className="font-semibold mb-1">Could not load dashboard metrics</div>
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-6 text-amber-900">
+        <div className="font-semibold mb-1">
+          {quotaPaused ? 'Service temporarily unavailable (D1 daily quota reached)' : 'Could not load dashboard metrics'}
+        </div>
         <p className="text-sm mb-3">{error}</p>
         <button
-          onClick={() => void load()}
-          className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-medium"
+          onClick={() => {
+            setQuotaPaused(false);
+            void load(true);
+          }}
+          className="px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-medium hover:bg-amber-600"
         >
           Retry
         </button>
       </div>
     );
   }
+
+  if (!data) return null;
 
   const m = data.metrics;
   const maxReason = Math.max(1, ...m.reasonDistribution.map((r) => r.count));
@@ -132,7 +173,8 @@ export function DashboardPage({ refreshTick }: { refreshTick: number }) {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Operations Dashboard</h1>
           <p className="text-sm text-slate-500">
-            Real metrics from persisted D1 events. Auto-refreshes every 15s.
+            Real metrics from persisted D1 events. Auto-refreshes every 60s when tab is active
+            {data.updatedAt ? ` · updated ${new Date(data.updatedAt).toLocaleTimeString()}` : ''}.
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs">
@@ -146,6 +188,13 @@ export function DashboardPage({ refreshTick }: { refreshTick: number }) {
           )}
         </div>
       </div>
+
+      {data.stale && (
+        <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900">
+          <strong>Showing cached snapshot (stale data):</strong> D1 free-tier daily quota was
+          reached. Automatic polling is paused until the daily UTC reset.
+        </div>
+      )}
 
       {data.sync?.last_error && (
         <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-800">

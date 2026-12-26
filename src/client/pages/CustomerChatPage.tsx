@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, Send, ShieldCheck } from 'lucide-react';
 import { apiFetch } from '../lib/api.ts';
+import { useChatAutoScroll } from '../lib/useChatAutoScroll.ts';
 
 interface ConvItem {
   id: string;
@@ -39,6 +40,7 @@ export function CustomerChatPage({ refreshTick }: { refreshTick: number }) {
   const [threadError, setThreadError] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [scrollTick, setScrollTick] = useState(0);
   const reqIdRef = useRef(0);
 
   async function loadConvs(query = search) {
@@ -93,6 +95,12 @@ export function CustomerChatPage({ refreshTick }: { refreshTick: number }) {
   }, [selectedId]);
 
   const threadReady = Boolean(selectedId && loadedConvId === selectedId && !loadingThread);
+  const { containerRef, handleScroll } = useChatAutoScroll({
+    conversationId: loadedConvId,
+    messageCount: messages.length,
+    ready: threadReady,
+    forceScrollTick: scrollTick,
+  });
 
   async function sendCustomer(messageText: string) {
     if (!threadReady || !messageText.trim()) return;
@@ -106,6 +114,7 @@ export function CustomerChatPage({ refreshTick }: { refreshTick: number }) {
       setText('');
       // Only reload if the user is still viewing the same conversation
       if (selectedId === targetId) {
+        setScrollTick((t) => t + 1);
         await loadThread(targetId);
       }
     } finally {
@@ -164,7 +173,12 @@ export function CustomerChatPage({ refreshTick }: { refreshTick: number }) {
           </div>
         </div>
 
-        <div className="h-[400px] overflow-y-auto p-4 space-y-2.5" data-testid="chat-messages">
+        <div
+          ref={containerRef}
+          onScroll={handleScroll}
+          className="h-[400px] overflow-y-auto p-4 space-y-2.5"
+          data-testid="chat-messages"
+        >
           {loadingThread ? (
             <div className="text-center text-xs text-slate-600 mt-20 bg-white/80 rounded-xl p-3">
               Loading conversation...

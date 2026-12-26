@@ -14,8 +14,9 @@ import {
 } from '../../shared/types.ts';
 import { processCustomerTurn } from '../agent/engine.ts';
 import { generateOpaqueId } from '../crypto.ts';
+import { buildQuotaExceededBody, isD1QuotaError } from '../db-errors.ts';
 import type { Env } from '../env.ts';
-import { computeDashboardMetrics } from '../services/analytics.ts';
+import { getCachedDashboardMetrics, invalidateMetricsCache } from '../services/analytics.ts';
 import { getAuthenticatedSession, type OpsSession } from '../services/auth.ts';
 import {
   DEFAULT_TENANT_ID,
@@ -44,18 +45,42 @@ opsRoutes.use('*', async (c, next) => {
 
 opsRoutes.get('/dashboard', async (c) => {
   const session = c.get('session');
-  const metrics = await computeDashboardMetrics(c.env.DB, session.tenantId);
-  const sync = await c.env.DB.prepare(
-    `SELECT next_page, last_polled_at, last_ndr_count, last_error FROM sync_state WHERE tenant_id = ?1`
-  )
-    .bind(session.tenantId)
-    .first();
+  try {
+    const forceRefresh = c.req.query('refresh') === '1';
+    const result = await getCachedDashboardMetrics(c.env.DB, session.tenantId, { forceRefresh });
+    let sync = null;
+    if (!result.stale) {
+      try {
+        sync = await c.env.DB.prepare(
+          `SELECT next_page, last_polled_at, last_ndr_count, last_error FROM sync_state WHERE tenant_id = ?1`
+        )
+          .bind(session.tenantId)
+          .first();
+      } catch (err) {
+        if (!isD1QuotaError(err)) throw err;
+      }
+    }
 
-  return c.json({
-    metrics,
-    sync: sync ?? null,
-    mode: c.env.TMS_MODE || 'mock',
-  });
+    return c.json({
+      metrics: result.metrics,
+      updatedAt: result.updatedAt,
+      cached: result.cached,
+      stale: result.stale,
+      sync: sync ?? null,
+      mode: c.env.TMS_MODE || 'mock',
+    });
+  } catch (err) {
+    if (isD1QuotaError(err)) {
+      const q = buildQuotaExceededBody();
+      c.header('Retry-After', String(q.retryAfterSeconds));
+      return c.json(q.body, q.status);
+    }
+    console.error('Dashboard error:', err instanceof Error ? err.message : err);
+    return c.json(
+      { error: 'Failed to load dashboard metrics' },
+      500
+    );
+  }
 });
 
 opsRoutes.post('/sync', async (c) => {
@@ -63,6 +88,9 @@ opsRoutes.post('/sync', async (c) => {
   const pollRes = await pollNdrBatch(c.env, session.tenantId);
   const sweepRes = await runReminderAndEscalationSweep(c.env, session.tenantId);
   const reconcileRes = await reconcileUncertainWrites(c.env, session.tenantId);
+  if (pollRes.createdConversations > 0 || sweepRes.escalated > 0 || reconcileRes.reconciled > 0) {
+    invalidateMetricsCache(session.tenantId);
+  }
   return c.json({ poll: pollRes, reminders: sweepRes, reconcile: reconcileRes });
 });
 
@@ -367,6 +395,9 @@ opsRoutes.post('/conversations/:id/customer-message', async (c) => {
       const raw = JSON.parse(conv.pending_action_json) as Record<string, unknown>;
       if (raw._pinFix) {
         awaitingPinFix = raw._pinFix as { line1: string; landmark: string; city: string };
+        if (raw._pending) {
+          pendingAction = raw._pending as unknown as PendingAction;
+        }
       } else {
         pendingAction = raw as unknown as PendingAction;
       }
@@ -410,7 +441,7 @@ opsRoutes.post('/conversations/:id/customer-message', async (c) => {
   });
 
   const storedPending = output.awaitingPinFix
-    ? JSON.stringify({ _pinFix: output.awaitingPinFix })
+    ? JSON.stringify({ _pinFix: output.awaitingPinFix, _pending: output.pendingAction ?? undefined })
     : output.pendingAction
       ? JSON.stringify(output.pendingAction)
       : null;
@@ -448,15 +479,22 @@ opsRoutes.post('/conversations/:id/customer-message', async (c) => {
       .run();
   }
 
-  if (output.actionSucceeded && output.actionExecuted) {
-    const payload = output.actionPayload as { city?: string; pincode?: string } | undefined;
+  const actionsToSync =
+    output.executedActions && output.executedActions.length > 0
+      ? output.executedActions.filter((a) => a.succeeded)
+      : output.actionSucceeded && output.actionExecuted
+        ? [{ action: output.actionExecuted, succeeded: true, payload: output.actionPayload }]
+        : [];
+
+  for (const act of actionsToSync) {
+    const payload = act.payload as { city?: string; pincode?: string } | undefined;
     await syncConfirmedShipmentMetadata(c.env.DB, {
       tenantId: session.tenantId,
       awb: conv.awb,
-      action: output.actionExecuted,
-      addressCity: output.actionExecuted === 'address_update' ? (payload?.city ?? null) : null,
-      addressPincode: output.actionExecuted === 'address_update' ? (payload?.pincode ?? null) : null,
-      paymentMode: output.actionExecuted === 'prepaid' ? 'PREPAID' : null,
+      action: act.action,
+      addressCity: act.action === 'address_update' ? (payload?.city ?? null) : null,
+      addressPincode: act.action === 'address_update' ? (payload?.pincode ?? null) : null,
+      paymentMode: act.action === 'prepaid' ? 'PREPAID' : null,
       now,
     });
     await c.env.DB.prepare(
@@ -468,11 +506,32 @@ opsRoutes.post('/conversations/:id/customer-message', async (c) => {
         session.tenantId,
         conv.awb,
         conv.id,
-        `action.${output.actionExecuted}`,
-        `TMS confirmed ${output.actionExecuted}`,
+        `action.${act.action}`,
+        `TMS confirmed ${act.action}`,
         now
       )
       .run();
+  }
+  const failedActions = (output.executedActions ?? []).filter((a) => !a.succeeded);
+  for (const act of failedActions) {
+    const safeError = redactPiiForLogs(String(act.error || 'unconfirmed')).slice(0, 120);
+    await c.env.DB.prepare(
+      `INSERT INTO timeline_events (id, tenant_id, awb, conversation_id, event_type, actor, summary, created_at)
+       VALUES (?1,?2,?3,?4,?5,'agent',?6,?7)`
+    )
+      .bind(
+        generateOpaqueId('tl'),
+        session.tenantId,
+        conv.awb,
+        conv.id,
+        `action.failed.${act.action}`,
+        `TMS ${act.action} did not confirm (${safeError})`,
+        now
+      )
+      .run();
+  }
+  if (actionsToSync.length > 0 || failedActions.length > 0) {
+    invalidateMetricsCache(session.tenantId);
   }
 
   if (output.reply) {
@@ -652,6 +711,7 @@ opsRoutes.post('/conversations/:id/action', async (c) => {
     paymentMode: parsed.data.action === 'prepaid' ? 'PREPAID' : null,
     now,
   });
+  invalidateMetricsCache(session.tenantId);
 
   await c.env.DB.prepare(
     `INSERT INTO timeline_events (id, tenant_id, awb, conversation_id, event_type, actor, summary, created_at)

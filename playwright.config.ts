@@ -7,9 +7,7 @@ export default defineConfig({
     baseURL: 'http://127.0.0.1:4173',
     headless: true,
   },
-  webServer: {
-    command: 'npx vite preview --host 127.0.0.1 --port 4173 --strictPort',
-    url: 'http://127.0.0.1:4173',
-    reuseExistingServer: !process.env.CI,
-  },
+  // Manage Vite preview directly with shell:false and targeted child.kill()
+  // instead of Playwright's webServer plugin (whose Windows taskkill hangs).
+  globalSetup: './tests/e2e/global-setup.ts',
 });

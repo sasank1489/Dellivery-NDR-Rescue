@@ -187,3 +187,78 @@ test('analytics page renders persisted simulated deterministic evaluation summar
   await expect(page.getByText('300 passed · 0 failed (300 total)')).toBeVisible();
   await expect(page.getByText('ADDRESS_ISSUE')).toBeVisible();
 });
+
+test('customer chat auto-scrolls to latest message on open and preserves manual scroll up', async ({ page }) => {
+  await page.route('/api/auth/me', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(authedUser) })
+  );
+  await page.route('/api/ops/dashboard', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        mode: 'mock', sync: null,
+        metrics: {
+          totalNdrs: 1, contactedCustomers: 1, resolvedConversations: 0, rescuedActions: 0,
+          confirmedDeliveries: 0, rescuedPercentage: 0, medianTimeToResolveMinutes: null,
+          pendingCases: 1, humanEscalations: 0, optOuts: 0, rtoConfirmed: 0,
+          estimatedAvoidedRtoCostInr: 0, totalAiCostInr: 0, aiCallsCount: 0, aiCostPerRescuedInr: 0,
+          reasonDistribution: [], languageDistribution: [], brandDistribution: [],
+        },
+      }),
+    })
+  );
+
+  const manyMessages = Array.from({ length: 24 }, (_, i) => ({
+    id: `m_${i}`,
+    sender: i % 2 === 0 ? 'agent' : 'customer',
+    body: `Message number ${i + 1} in conversation history`,
+    created_at: new Date().toISOString(),
+  }));
+
+  await page.route('**/api/ops/conversations**', (route) => {
+    const url = route.request().url();
+    if (url.includes('/conv_scroll')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          conversation: {
+            id: 'conv_scroll', awb: 'AWB_SCROLL', brand: 'boAt', reason_code: 'ADDRESS_ISSUE',
+            language: 'en', state: 'opening_sent', human_takeover: 0, opted_out: 0, customer_name: 'Sam', updated_at: new Date().toISOString(),
+          },
+          messages: manyMessages,
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: [
+          { id: 'conv_scroll', awb: 'AWB_SCROLL', brand: 'boAt', reason_code: 'ADDRESS_ISSUE', language: 'en', state: 'opening_sent', human_takeover: 0, opted_out: 0, customer_name: 'Sam', updated_at: new Date().toISOString() },
+        ],
+        pagination: { page: 1, page_size: 50, total: 1, total_pages: 1, has_next: false, has_prev: false },
+      }),
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('button', { name: /Customer Chat/i }).click();
+  await expect(page.getByText('Message number 24 in conversation history')).toBeVisible();
+
+  const metrics = await page.getByTestId('chat-messages').evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  // Auto-scrolled to bottom on open
+  expect(metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight).toBeLessThan(12);
+
+  // Manual scroll up is preserved
+  await page.getByTestId('chat-messages').evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  const afterScrollUp = await page.getByTestId('chat-messages').evaluate((el) => el.scrollTop);
+  expect(afterScrollUp).toBe(0);
+});

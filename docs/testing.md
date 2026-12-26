@@ -1,48 +1,55 @@
 # Testing & Evaluation Report
 
-This report clearly separates **verified live production checks** from **simulated/local automated tests**.
+This report separates **verified automated/simulated results**, **historical live production evidence (Dec 25)**, and the **current external TMS sandbox incident (Dec 26)**.
 
-## 1. Verified Live Production Checks
 - **Public URL**: https://dellivery-ndr-rescue.sasank-ndrescue.workers.dev
-- **Production Version ID**: `61e05f91-b6be-423b-aecb-d1b9f493759b`
-- **GitHub**: https://github.com/sasank1489/Dellivery-NDR-Rescue (commit `5437c0f`)
+- **Latest Production Version ID**: `0ada4e20-62a1-4241-bdd3-6d8b8ba27327`
+- **TMS Mode**: `real` (`https://d2fx6o52qv8n2b.cloudfront.net`)
+- **Deployment Date**: December 26, 2026
 
-| Live Check | Verified Result |
-|---|---|
-| Incognito access & authentication | **PASS** — login flow verified in incognito browser session |
-| Mandatory evaluator endpoints | **PASS** — both `POST /api/eval/conversations` and `POST /api/eval/conversations/{id}/messages` verified live |
-| Real TMS sandbox write-back | **PASS** — shipment independently confirmed as `REATTEMPT_SCHEDULED` for `2026-12-26 evening`, with **1** matching timeline event |
-| Live Cloudflare Workers AI inference (remote D1 telemetry) | **PASS** — `provider=workers_ai`, `model=@cf/google/gemma-4-26b-a4b-it`, `status=ok`, `tokens_in=124`, `tokens_out=7`, `latency_ms=644` |
-
-### Engineering Lessons Found & Fixed During Live Testing
-1. **Cloudflare `workerd` `Illegal invocation` error**: Calling `this.fetchImpl(...)` on an unbound native `fetch` threw `Illegal invocation` in `workerd`. Fixed in `src/server/tms/real-client.ts` with a bound wrapper `(input, init) => globalThis.fetch(input, init)` and a regression test.
-2. **Deprecated Workers AI model**: `@cf/meta/llama-3.1-8b-instruct` was deprecated on May 30, 2026, causing silent fallback (`0/10,000` neurons). Replaced with `@cf/google/gemma-4-26b-a4b-it`.
-3. **Gemma 4 reasoning-token truncation**: Initial live call returned `status=fallback`, `tokens_in=122`, `tokens_out=120`, `latency_ms=2745`. Fixed with `chat_template_kwargs: { enable_thinking: false }`, `max_completion_tokens: 256`, and `response_format: { type: 'json_object' }`, verified live at `status=ok`, `tokens_in=124`, `tokens_out=7`, `latency_ms=644`.
-
-## 2. Simulated / Local Automated Verification
+## 1. Latest Verified Automated Results (December 26, 2026)
 | Check | Command | Result |
 |---|---|---|
 | TypeScript check | `npm run typecheck` | **PASS** (0 errors) |
-| Unit & integration tests | `npm test` | **49 / 49 passed** across 7 files |
-| Supplied 300-conversation eval harness | `npm run eval` | **300 / 300 passed (100.0%)** in simulated TMS mode (`getShipment` state verified) |
-| Playwright E2E tests | `npm run test:e2e` | **4 / 4 passed** in Chromium |
-| Production auth cookie attributes | Manual check | **Verified** — `HttpOnly; SameSite=Lax; Secure` on HTTPS |
-| Production frontend build | `npm run build` | **PASS** (`dist/client/assets/index-CzmJ8_OG.js`, 199.15 kB / 59.55 kB gzip) |
+| Unit & integration tests | `npm test` | **131 / 131 passed** across 14 test files |
+| Supplied 300-conversation eval harness | `npm run eval` | **300 / 300 passed (100.0%)** in simulated TMS mode |
+| Workers AI smoke test | `npm run smoke:ai` | **PASS** (mocked binding: PII redaction, JSON parsing & quota check) |
+| Playwright E2E tests | `npm run test:e2e -- --workers=1 --reporter=list --global-timeout=60000 --timeout=20000` | **5 / 5 passed**, clean exit code `0` |
+| Production frontend build | `npm run build` | **PASS** (`dist/client/assets/index-BPn-A4lW.js`, 209.19 kB / 61.89 kB gzip) |
 
-## 3. 300-Conversation Evaluation Breakdown (Simulated TMS Mode)
+### 300-Conversation Evaluation Breakdown (Simulated TMS Mode)
 - **Overall**: **300 / 300 (100.0%)**
-- **By Language**: English (`en`) 94/94, Hinglish (`hinglish`) 88/88, Hindi Devanagari (`hi`) 69/69, Tamil script (`ta`) 49/49.
-- **By NDR Reason**: `ADDRESS_ISSUE` 70/70, `CUSTOMER_NOT_REACHABLE` 101/101, `CUSTOMER_REFUSED` 45/45, `FUTURE_DELIVERY_REQUESTED` 47/47, `COD_NOT_READY` 37/37.
+- **By Language**: English (`en`) **94/94**, Hinglish (`hinglish`) **88/88**, Hindi Devanagari (`hi`) **69/69**, Tamil script (`ta`) **49/49**.
+- **By NDR Reason**: `ADDRESS_ISSUE` **70/70**, `CUSTOMER_NOT_REACHABLE` **101/101**, `CUSTOMER_REFUSED` **45/45**, `FUTURE_DELIVERY_REQUESTED` **47/47**, `COD_NOT_READY` **37/37**.
 - **Structured Field Correctness**: Re-attempt date & slot **100.0%**; invalid pincode rejection **100.0%**.
 - **AI Usage in Eval Run**: 0 external LLM calls (`deterministic_fast_path`), **₹0.00** cost.
 
-> **Important**: Simulated eval results validate the supplied 300-conversation pack and do **not** claim hidden-test accuracy, confirmed physical deliveries, sustained polling SLA compliance, or real-world RTO reductions.
+## 2. Historical Live Evidence (December 25, 2026)
+| Live Check | Verified Result |
+|---|---|
+| Incognito access & auth cookies | **PASS** — `HttpOnly; SameSite=Lax; Secure`, no hardcoded credentials in prod bundle |
+| Mandatory evaluator endpoints | **PASS** — `POST /api/eval/conversations` & `POST /api/eval/conversations/{id}/messages` |
+| All 5 live TMS sandbox write actions | **PASS** (all 8 writes returned `HTTP 200` in `350–500ms`): `reattempt` (`DLV19CB100732`, `DLVSF9E4F41A` → `REATTEMPT_SCHEDULED`), `address_update` (`DLV19CB100225`, `DLV19CB100799`), `prepaid` (`DLV19CB100233`, `DLV19CB100800` → `PREPAID_PENDING`), `rto` (`DLV19CB100790` → `RTO_CONFIRMED`), `opt_out` (`DLV19CB100721`) |
+| Live Cloudflare Workers AI inference (remote D1 telemetry) | **PASS** — `provider=workers_ai`, `model=@cf/google/gemma-4-26b-a4b-it`, `status=ok`, `tokens_in=124`, `tokens_out=7`, `latency_ms=644` *(distinct from `npm run smoke:ai` mocked binding test)* |
 
-## 4. Unit & Integration Test Coverage (`npm test`)
-- IST date validation (today..+3 days, out-of-range, Sundays).
-- PII redaction & prompt-injection detection.
-- All 5 NDR categories across EN / HI / Hinglish / TA + 7 unseen multilingual generalization tests.
-- Incomplete address & unserviceable pincode rejection.
-- COD-to-prepaid link flow, RTO confirmation, `STOP` suppression, abuse closure, no-promise guardrails.
-- `RealTmsClient`: `workerd` `Illegal invocation` receiver regression, 30 req/min rate limit, 429/500 backoff retry, `Idempotency-Key` deduplication, lost-response reconciliation, pagination (`next_page`), bounded multi-page batch polling (`maxPages=4`).
-- Workers AI: Gemma 4 `chat_template_kwargs: { enable_thinking: false }`, `max_completion_tokens: 256`, `response_format: { type: 'json_object' }`, reasoning-only truncation rejection, malformed JSON fallback, provider error handling, and AES-256-GCM key encryption.
+## 3. External TMS Sandbox Incident (December 26, 2026 — Reported to Organizers)
+- **No successful live write-back is claimed on December 26, 2026.**
+- All 5 live write attempts on Dec 26 (`DLV19CB101383`, `DLV19CB101775`, `DLV19CB101780`, `DLV19CB101778`, `DLV19CB101894`) failed with upstream `HTTP 500` (`TMS server error 500`), despite identical valid request payloads, headers, auth, and `Idempotency-Key` handling compared to Dec 25.
+- Read-only verification confirmed upstream instability across multiple endpoints:
+  - `POST /v1/sandbox/tenants` (unauthenticated synthetic tenant creation) → **`HTTP 500`** (`337ms`) `{"error":{"code":"INTERNAL","message":"Unexpected error"}}`
+  - `GET /v1/shipments/DLV19CB101780` → **`HTTP 500`** (`81ms`) `{"error":{"code":"INTERNAL","message":"Upstream timeout"}}`
+  - `GET /v1/shipments/DLV19CB101775` → alternated `HTTP 200` (`status: "NDR"`, `next_attempt: null`) and `HTTP 500` (`140ms`, `Upstream timeout`)
+  - `GET /v1/shipments/DLV19CB101894` → `HTTP 200` (`status: "NDR"`, `next_attempt: null`) — mutation did not take effect
+  - `GET /v1/pincodes/523225` → alternated `HTTP 500` (`Upstream timeout`) and `HTTP 200` (`{"pincode":"523225","valid":true,"serviceable":false}`)
+  - `GET /v1/ndr?status=open&page=1&per_page=3` → `HTTP 200` (`72ms`, `total: 1999`)
+- Our safety logic held all failed writes as `uncertain`, recorded `action.failed.reattempt` audit events, did not blindly retry or fake success, and escalated to ops.
+- Incident report prepared and reported to the hackathon organizers.
+
+## 4. Test Suite Inventory (14 Files, 131 Tests)
+- `tests/unit/contextual-nlu-multiturn.test.ts` (32) — EN/HI/Hinglish/TA multi-turn context, `"29 is good"`, `"am"`/`"AM"`, bare `"pm"`, AI context redaction, safety guardrails, quota fallback
+- `tests/unit/postal-intelligence.test.ts` (13) — 36/36 states & UTs, rural/urban, aliases, mismatch detection, real TMS `523001`/`523225` cases, international formats, `<10ms` cached lookup
+- `tests/unit/prod-55516cbf-regressions.test.ts` (7) — `"29 is perfect"` on Dec 26 IST, combined `"2026-12-29,am"` / `"29 dec AM"` / `"dec 28 am"`, `"I am"` non-false-positive, `TodayIST`/`ValidReattemptDates` AI context, TMS 500 handling, `next_attempt` reconciliation, `523225` wording
+- `tests/unit/tms-reconciliation.test.ts` (7) — shared `doesShipmentMatchAction` for `next_attempt` + legacy fields, mismatched date/slot, missing `next_attempt`, `PREPAID_PENDING`, `poller.ts` sweep, identical `Idempotency-Key` & duplicate-claim guard
+- `tests/unit/conversational-intelligence.test.ts` (11), `tests/unit/multi-intent.test.ts` (7), `tests/unit/agent.test.ts` (14), `tests/unit/unseen-multilingual.test.ts` (7), `tests/unit/tms-client.test.ts` (6), `tests/unit/audit-security.test.ts` (2)
+- `tests/integration/audit-matrix.test.ts` (10), `tests/integration/concurrency.test.ts` (4), `tests/integration/d1-quota.test.ts` (5), `tests/integration/api.test.ts` (6)
+- `tests/e2e/ops-console.spec.ts` (5) — login hygiene, dashboard KPIs, inbox stale-response protection, analytics summary, chat auto-scroll & manual scroll preservation (managed via direct Vite `global-setup.ts` for clean exit on Windows).

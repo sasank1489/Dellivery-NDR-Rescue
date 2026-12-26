@@ -4,9 +4,14 @@ import { buildStaticMessage } from '../agent/templates.ts';
 import { generateOpaqueId } from '../crypto.ts';
 import type { Env } from '../env.ts';
 import { createDefaultTmsClient } from '../tms/factory.ts';
+import { doesShipmentMatchAction } from '../tms/reconcile.ts';
+import { isD1QuotaError } from '../db-errors.ts';
 import { TmsRateLimitError, type TmsClient, type TmsNdrEvent } from '../tms/types.ts';
 
 export const DEFAULT_TENANT_ID = 'tenant_default';
+
+// Per-isolate memoization eliminates redundant tenant upsert on every single API request
+const ensuredTenants = new Set<string>();
 
 /**
  * Synchronizes persisted shipment metadata in D1 ONLY after a TMS action is confirmed/reconciled.
@@ -60,6 +65,7 @@ export async function syncConfirmedShipmentMetadata(
 }
 
 export async function ensureDefaultTenant(db: D1Database): Promise<void> {
+  if (ensuredTenants.has(DEFAULT_TENANT_ID)) return;
   const now = new Date().toISOString();
   await db
     .prepare(
@@ -68,6 +74,7 @@ export async function ensureDefaultTenant(db: D1Database): Promise<void> {
     )
     .bind(DEFAULT_TENANT_ID, 'Dellivery Pilot Tenant', 'mock-local-tenant', now)
     .run();
+  ensuredTenants.add(DEFAULT_TENANT_ID);
 }
 
 export async function upsertShipmentAndConversation(
@@ -240,7 +247,27 @@ export async function pollNdrBatch(
       pagesFetched++;
       totalPolled += page.data.length;
 
+      // Batch-check existing AWBs so unchanged already-known NDRs are skipped (massive D1 read/write savings!)
+      const knownMap = new Map<string, { attempt_no: number; reason_code: string }>();
+      if (page.data.length > 0) {
+        const awbs = page.data.map((ev) => ev.awb);
+        const placeholders = awbs.map((_, idx) => `?${idx + 2}`).join(',');
+        const existingRows = await env.DB.prepare(
+          `SELECT awb, attempt_no, reason_code FROM shipments
+           WHERE tenant_id = ?1 AND awb IN (${placeholders})`
+        )
+          .bind(tenantId, ...awbs)
+          .all<{ awb: string; attempt_no: number; reason_code: string }>();
+        for (const r of existingRows.results ?? []) {
+          knownMap.set(r.awb, { attempt_no: r.attempt_no, reason_code: r.reason_code });
+        }
+      }
+
       for (const ev of page.data) {
+        const prev = knownMap.get(ev.awb);
+        if (prev && prev.attempt_no === ev.attempt_no && prev.reason_code === ev.reason_code) {
+          continue;
+        }
         const res = await upsertShipmentAndConversation(env.DB, tenantId, ev);
         if (res.createdConversation) createdConversations++;
       }
@@ -278,6 +305,10 @@ export async function pollNdrBatch(
       rateLimited,
     };
   } catch (err) {
+    // Do not attempt another D1 write when daily quota is exhausted
+    if (isD1QuotaError(err)) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : 'Poll failed';
     await env.DB.prepare(
       `INSERT INTO sync_state (tenant_id, next_page, last_polled_at, last_ndr_count, last_error)
@@ -413,19 +444,7 @@ export async function reconcileUncertainWrites(
       const shipment = await tms.getShipment(row.awb);
       if (!shipment) continue;
       const payload = JSON.parse(row.request_payload_json) as Record<string, unknown>;
-      let matched = false;
-      if (row.action === 'reattempt') {
-        matched =
-          shipment.reattempt_date === payload.date && shipment.reattempt_slot === payload.slot;
-      } else if (row.action === 'address_update') {
-        matched = shipment.address?.pincode === payload.pincode;
-      } else if (row.action === 'prepaid') {
-        matched = String(shipment.payment_mode || '').toLowerCase() === 'prepaid';
-      } else if (row.action === 'rto') {
-        matched = String(shipment.status || '').toLowerCase().includes('rto');
-      } else if (row.action === 'opt_out') {
-        matched = Boolean(shipment.opted_out);
-      }
+      const matched = doesShipmentMatchAction(shipment, row.action, payload);
       if (matched) {
         await env.DB.prepare(
           `UPDATE idempotency_keys SET status = 'succeeded', response_json = ?1, updated_at = ?2 WHERE key = ?3`

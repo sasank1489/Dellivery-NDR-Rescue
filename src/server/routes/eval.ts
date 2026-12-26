@@ -14,6 +14,7 @@ import { getBoolEnv } from '../env.ts';
 import { createTmsClientForKey } from '../tms/factory.ts';
 import { TmsHttpError, TmsRateLimitError } from '../tms/types.ts';
 import { syncConfirmedShipmentMetadata } from '../services/poller.ts';
+import { invalidateMetricsCache } from '../services/analytics.ts';
 
 const DEFAULT_ENC_SECRET = 'dev-only-encryption-secret-32chars!!';
 
@@ -229,6 +230,9 @@ evalRoutes.post('/conversations/:id/messages', async (c) => {
       const raw = JSON.parse(conv.pending_action_json) as Record<string, unknown>;
       if (raw._pinFix && typeof raw._pinFix === 'object') {
         awaitingPinFix = raw._pinFix as { line1: string; landmark: string; city: string };
+        if (raw._pending) {
+          pendingAction = raw._pending as unknown as PendingAction;
+        }
       } else {
         pendingAction = raw as unknown as PendingAction;
       }
@@ -261,7 +265,7 @@ evalRoutes.post('/conversations/:id/messages', async (c) => {
   });
 
   const storedPending = output.awaitingPinFix
-    ? JSON.stringify({ _pinFix: output.awaitingPinFix })
+    ? JSON.stringify({ _pinFix: output.awaitingPinFix, _pending: output.pendingAction ?? undefined })
     : output.pendingAction
       ? JSON.stringify(output.pendingAction)
       : null;
@@ -307,17 +311,27 @@ evalRoutes.post('/conversations/:id/messages', async (c) => {
       .run();
   }
 
-  if (output.actionSucceeded && output.actionExecuted) {
-    const payload = output.actionPayload as { city?: string; pincode?: string } | undefined;
+  const actionsToSync =
+    output.executedActions && output.executedActions.length > 0
+      ? output.executedActions.filter((a) => a.succeeded)
+      : output.actionSucceeded && output.actionExecuted
+        ? [{ action: output.actionExecuted, succeeded: true, payload: output.actionPayload }]
+        : [];
+
+  for (const act of actionsToSync) {
+    const payload = act.payload as { city?: string; pincode?: string } | undefined;
     await syncConfirmedShipmentMetadata(c.env.DB, {
       tenantId: conv.tenant_id,
       awb: conv.awb,
-      action: output.actionExecuted,
-      addressCity: output.actionExecuted === 'address_update' ? (payload?.city ?? null) : null,
-      addressPincode: output.actionExecuted === 'address_update' ? (payload?.pincode ?? null) : null,
-      paymentMode: output.actionExecuted === 'prepaid' ? 'PREPAID' : null,
+      action: act.action,
+      addressCity: act.action === 'address_update' ? (payload?.city ?? null) : null,
+      addressPincode: act.action === 'address_update' ? (payload?.pincode ?? null) : null,
+      paymentMode: act.action === 'prepaid' ? 'PREPAID' : null,
       now,
     });
+  }
+  if (actionsToSync.length > 0) {
+    invalidateMetricsCache(conv.tenant_id);
   }
 
   if (output.reply) {
